@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Release, installation, cross-platform, recovery, concurrency, and Agent contract
-verification tests for Kralie/recman v1.0.0rc1.
+verification tests for Kralie/recman v1.0.0rc2.
 
 Uses ONLY newly created fictional synthetic data in isolated temporary directories
 and runs 100% offline.

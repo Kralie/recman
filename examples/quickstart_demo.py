@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Human-oriented quickstart demo for recman v1.0.0rc1.
+Human-oriented quickstart demo for recman v1.0.0rc2.
 
 Runs a realistic, 100% fictional multi-day study workflow inside an isolated
 temporary directory without touching any real user files:

@@ -1,35 +1,30 @@
 # Changelog
 
-All notable changes to `recman` are documented in this file.
+All notable changes to `Kralie/recman` are documented here.
 
-## [1.0.0rc1] - 2026-12-26 (Standalone GitHub Release Candidate)
-
-Focused on standalone packaging, cross-platform safety (Linux/macOS/Windows), and failure-recovery hardening on top of `v0.6.0`—without adding feature bloat.
+## [1.0.0rc2] - 2026-12-27
 
 ### Added
-- **Dual-mode zero-dependency packaging (`pyproject.toml`)**: installable via `pip` / `pipx` / `uv tool install` (`recman` CLI entrypoint and `python -m recman`) while retaining single-file zero-install portability (`python3 recman.py`).
-- **Pre-overwrite backup snapshot on `restore-backup --force`**: automatically copies any existing `registry.json` / `history.jsonl` into `state_dir/pre_restore_backup.<timestamp>/` and returns `previous_state_backup` before overwriting.
-- **Concise bilingual documentation**: `README.md` (English), `README.zh-CN.md` (Chinese), `SKILL.md` (Agent skill), `THIRD_PARTY_NOTICES.md`, and runnable synthetic examples.
+- **Low-friction daily one-click checkup (`recman checkup`)**:
+  - Combines ledger integrity verification (`verify`), SHA-256 drift/move/missing/duplicate scanning (`scan`), and explicit file-reference auditing for AI-managed guide documents (`AGENTS.md`, `agents.md`, `项目说明.md`, or custom `--docs`) in a single read-only command.
+  - Works **even before `recman init`** (zero-setup read-only audit of explicit doc links and byte-exact duplicate files).
+  - High-precision explicit reference parser skips fenced code blocks, URLs, anchors, placeholders, CLI commands, slash ratios (`yes/no`, `active/archived`), and external/conceptual bare filenames; resolves document-relative paths before root-relative paths; never guesses semantic mentions and **never edits user documents**.
+  - Reports 4 deterministic document-drift signals: `broken_doc_references` (with read-only `moved_candidate_paths` hints), `modified_doc_references` (strictly SHA-256 based, never mtime), `superseded_doc_references`, and `duplicate_doc_references`. `unlisted_files` is strictly opt-in (`--include-unlisted`).
+- **Previewable legacy project baseline backfill (`recman baseline-draft`)**:
+  - Generates a previewable draft CSV (`--dry-run --json` or `--out <csv>` outside `--root` by default) from the current disk snapshot without modifying `--root` or the ledger.
+  - Deterministic duplicate-group tie-breaking prioritizes guide-doc referenced paths > non-backup/archive/copy paths > shallower paths > lexicographic path order, folding duplicates to `draft_action=skip_duplicate`.
+  - Records date provenance (`date_source`: `filename` vs `mtime_inferred`), marking inferred dates `needs_review=true`, excludes `AGENTS.md`/`项目说明.md` by default (`--include-docs` optional), and **never guesses `supersedes` chains by default**.
+  - Fail-closed handshake in `register-batch`: skips `skip_duplicate`/`skip`/`ignore` rows, blocks committing rows still marked `needs_review=true` (`DRAFT_NEEDS_REVIEW`, exit 1) unless reviewed/cleared or `--accept-reviewed` is explicitly passed.
+- **PaperRigor Bridge Alignment (`BRIDGE_SCHEMA_VERSION = "1.1"`)**:
+  - Preserves all 12 `v1.0.0rc1` columns of `evidence_bridge.csv` verbatim (`0..11`) and appends 5 aligned columns (`12..16`): `bridge_ref` (`recman:<evidence_id>` or `recman:<file_id>`), `file_ref` (`file:<rel_path>`), `manuscript_scope`, `exported_at` (UTC ISO-8601), and full 64-char `sha256` for read-only snapshot freshness checks.
+  - Adds manuscript scoping flags to `export`: `--manuscript-scope`, `--evidence-only`, `--evidence-filter`, and `--from-ledger <evidence_ledger.csv>` (read-only parsing of PaperRigor's `source_ref`, supporting `recman:`/`file:`, gracefully ignoring `bib:`, and reporting `unmatched_ledger_refs` and `bridge_meta`).
+- **Verbatim Official Licenses & Empirical Benchmark**:
+  - Includes full verbatim PolyForm Noncommercial 1.0.0 (`LICENSE`), CC BY-NC-SA 4.0 (`LICENSE-DOCS`), and `NOTICE`.
+  - Adds `examples/ai_managed_project_benchmark.py` and `tests/test_v100rc2_checkup_baseline_and_bridge.py` benchmarking with-vs-without tool recall and false-positive rates on synthetic AI-managed multi-paper projects.
 
-### Fixed
-- **Windows terminal encoding**: reconfigure `stdout`/`stderr` to UTF-8 (`errors="replace"`) at CLI entry to prevent `UnicodeEncodeError` on legacy Windows codepages (CP936/CP1252).
-- **Windows advisory locking**: added stdlib `msvcrt.locking` kernel-released lock tier between POSIX `fcntl.flock` and `O_EXCL` fallback, eliminating permanent stale-lock deadlocks after crashes on Windows.
-- **Windows transient file-replace contention**: added bounded backoff retries on transient `PermissionError` in atomic file replacement (e.g., Windows Defender / OneDrive sync scanners), plus best-effort POSIX parent-directory `fsync`.
-- **Dot-path & macOS APFS Unicode NFC/NFD bugs**: replaced `.lstrip("./")` (which corrupted leading-dot paths such as `.github/note.md`) with `strip_leading_dot_slash()`, and added NFC fallback matching in `scan`, `resolve_file_id`, and `lookup`.
-- **Binary / non-UTF-8 WAL corruption crashes**: `load_history`, `verify`, and `rebuild --salvage` now decode `history.jsonl` from raw bytes line-by-line, preserving exact corrupt bytes into `history.jsonl.corrupt.<timestamp>` instead of crashing with `UnicodeDecodeError`.
-- **Defensive event replay & CLI robustness**: added schema validation inside `_replay_events()`, structured `ENCODING_ERROR` for non-UTF-8 batch CSV files, blank `RECMAN_ROOT`/`RECMAN_STATE_DIR` environment-variable handling, clean `BrokenPipeError` exit, and an `INTERNAL_ERROR` JSON fallback so `--json` always emits valid JSON on stdout.
+## [1.0.0rc1] - 2026-12-26
 
-## [0.6.0] - 2026-12-26
-
-- Uniform `--json` stdout envelope for success, domain errors, and CLI usage errors; 7 semantic exit codes (`0`–`6`) and `recommended_action`.
-- Global flags accepted before or after subcommands; strict `allow_abbrev=False`.
-- `--idempotent` retry safety across mutating commands; eliminated ghost no-op transactions in `update`.
-- Advisory lock (`.recman.lock`), WAL out-of-sync pre-write guard (`last_tx_id`), clean separation of `moved` candidates from `untracked` in `scan`, `schema --json`, `--dry-run` on `register-batch`/`rebuild`/`restore-backup`, and `SKILL.md`.
-
-## [0.5.0] - 2026-12-26
-
-- Daily graduate-student usability refinements: automatic parent `.recman` discovery, `<id_or_path>` target resolution, `show` record card, `update`, `unlink`, `superseded_by` warnings, `register-batch` CSV intake, and `restore-backup`.
-
-## [0.4.0] - 2026-12-26
-
-- Initial standalone offline, zero-dependency, strictly read-only research record & version ledger prototype (`init`, `scan`, `duplicates`, `register`, `revise`, `relocate`, `link`, `archive`, `restore`, `list`, `lookup`, `history`, `undo`, `redo`, `export`, `verify`, `rebuild`).
+### Added
+- Standalone GitHub release packaging (`pyproject.toml`, `recman` console entry point, `python -m recman`, single-file portable `recman.py`).
+- Cross-platform hardening (Windows/macOS/Linux): UTF-8 stdio reconfiguration, kernel-released advisory locking (`fcntl` / `msvcrt`), Windows-resilient atomic replacement, dot-path & Unicode NFC/NFD interoperability, binary-corrupt WAL salvage (`verify` + `rebuild --salvage`), and pre-overwrite backup snapshots on `restore-backup --force`.
+- Full Agent-ready `--json` CLI contract, `schema --json`, `--idempotent` retries, and `SKILL.md`.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Runnable Agent-style invocation example for recman v1.0.0rc1.
+Runnable Agent-style invocation example for recman v1.0.0rc2.
 
 Demonstrates a realistic daily research Agent workflow using ONLY fictional
 synthetic documents inside a temporary directory:
