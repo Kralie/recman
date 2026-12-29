@@ -1,0 +1,15 @@
+recman
+Copyright 2026 Kralie
+
+Required Notice: Copyright 2026 Kralie (https://github.com/Kralie/recman)
+
+## Licensing Summary
+
+- Original source code (`recman.py`, `examples/*.py`, `tests/*.py`, packaging files) is
+  licensed under the PolyForm Noncommercial License 1.0.0. See `LICENSE` for the full text.
+- Original documentation, Agent skill guides, and teaching materials (`README.md`,
+  `README.zh-CN.md`, `SKILL.md`, `CHANGELOG.md`) are licensed under Creative Commons
+  Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0).
+  See `LICENSE-DOCS` for the full text.
+- Third-party components (none bundled) and runtime/build dependency notices are documented
+  in `THIRD_PARTY_NOTICES.md`.

@@ -1,122 +1,119 @@
-# recman
+# recman（中文说明）
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+**轻量、100% 离线、零第三方依赖的科研记录与资料版本账本 CLI——为研究者与 AI Agent 共同设计。**
 
-**轻量、零依赖、100% 离线的科研记录与资料版本登记 CLI——同时面向日常研究者与 AI Agent。**
+如果你已经习惯由 AI 帮你维护项目目录、分区 `AGENTS.md` 与 `项目说明.md`，`recman` **不会要求你改习惯或重复记两套账**。它以严格只读方式核对显式文件引用、SHA-256 指纹漂移与重复副本，并在需要写论文或留档时导出可审计、可撤销的版本履历与 PaperRigor 证据桥接表。
 
-`recman` 用纯文本账本（`registry.json` + 只追加 WAL 事务日志 `history.jsonl`）管理本地科研文档的标题、日期、版本、指纹、引文与证据槽位，无需数据库、无需联网、无需后台服务，且对受管研究文件保持**严格只读**（永不改名、移动、编辑或删除原文件）。
+> **核心承诺：** `recman` 对受管研究目录（`--root`）**严格只读**——绝不改名、移动、编辑或删除你的研究文件和说明文档。
 
-## 核心功能
+---
 
-- **对研究文件严格只读**：绝不修改 `--root` 目录内的任何文件；推荐将账本放在外部 `--state-dir`（默认 `<root>/.recman`），保持研究目录零隐藏文件污染。
-- **零依赖、纯离线、单文件可跑**：仅依赖 Python 3.9+ 标准库，无外部包、无网络请求、无遥测。
-- **主动登记与版本谱系**：登记标题、日期、版本号、分类、备注、引文键（`--cite`）、证据槽位（`--evidence`）与替代关系（`--supersedes`，自动生成反向 `superseded_by` 旧版提醒）。
-- **变更、移动与重复检测**：只读 SHA-256 `scan` 自动识别磁盘内容变更（`modified`）、改名/移动候选（`moved`，自动从 `untracked` 排除防重复登记）、缺失文件与精确重复组。
-- **可撤销、可导出、可灾备恢复**：元数据级 `undo`/`redo`、一键导出清单/12列论文证据桥接表/Markdown 履历/JSON 备份包；内置 WAL 同步守卫、二进制损坏 WAL 抢救（`rebuild --salvage`）以及 `--force` 覆盖前自动备份快照。
-- **Agent 原生 JSON 接口 + Skill**：全命令支持 `--json` 统一 stdout 信封（含错误）、7 级语义退出码（`0`–`6`）、`--idempotent` 幂等重试、跨平台文件锁（`fcntl` / `msvcrt`）、`schema --json` 自描述契约与精简 [`SKILL.md`](SKILL.md)，无需常驻 MCP 服务。
+## 核心能力与边界
+
+- **一键日常体检（`recman checkup`）——不建账本也能直接用**：
+  - 自动发现根目录与各子目录中的 `AGENTS.md` / `agents.md` / `项目说明.md`（也可 `--docs` 指定），**只检查显式文件引用**（Markdown 链接与明确相对路径反引号），跳过代码块、URL、占位符、命令片段和概念性文件名。
+  - 一次性报告 4 类高信噪比文档问题：断链（附只读迁移候选路径）、SHA-256 内容已改、仍指向已替代/归档旧版、指向重复副本；若已初始化账本，同时输出账本校验与磁盘漂移汇总。**绝不自动修改用户文档**；`unlisted_files` 默认关闭（按需 `--include-unlisted` 开启）。
+- **老项目可预览基线补录（`recman baseline-draft`）**：
+  - 只读扫描磁盘快照并生成可预览草稿 CSV（支持 `--dry-run` 纯预览或 `--out` 输出到目录外）。
+  - 对完全相同内容的重复文件按确定性优先级折叠（说明文档引用 > 非备份/归档路径 > 更浅路径 > 字典序），标注日期来源（`filename` / `mtime_inferred`）并将推断日期标为 `needs_review=true`。
+  - **默认绝不猜测 `supersedes` 替代链**（列留空，避免误把平行参数文件连成替代关系）；`register-batch` 对未核对行默认 fail-closed 拦截（`DRAFT_NEEDS_REVIEW`），需人工/AI 核对后改标或显式附加 `--accept-reviewed`。
+- **可撤销版本账本与证据关联**：
+  - 记录里程碑版本（`register` / `revise` / `relocate` / `update`）、挂接引文键与证据 ID（`link` / `unlink`）、显式声明替代关系（`--supersedes`）、软归档旧版（`archive`）、元数据撤销与重做（`undo` / `redo`）及 WAL 损坏抢救（`verify` / `rebuild --salvage`）。
+- **与 PaperRigor 对齐的证据桥接表（`export --formats bridge`）**：
+  - 完整保留旧版 12 列，向后兼容追加 5 列：`bridge_ref`（`recman:<evidence_id>` 或 `recman:<file_id>`）、`file_ref`（`file:<rel_path>`）、`manuscript_scope`、`exported_at`（UTC ISO-8601）与完整 64 位 `sha256`（便于下游只读核验快照新鲜度）。
+  - 支持 `--manuscript-scope`、`--evidence-only`、`--evidence-filter` 及 `--from-ledger <evidence_ledger.csv>`（只读解析 PaperRigor 的 `source_ref`，自动跳过 `bib:` 文献引用并回报 `unmatched_ledger_refs`），避免同目录多篇论文互相误阻塞。
+- **诚实边界**：`recman` 仅维护元数据与 SHA-256 指纹，无法找回历史上已覆盖的文件旧版，也不能替代 Git 或原文件备份（`bundle.json` 仅备份账本与指纹，不含原始文件内容）。
+
+---
 
 ## 安装方式
 
-### 方式一：安装为 `recman` 命令（推荐）
+仅需 **Python 3.9+**（纯标准库，零外部依赖）。
 
 ```bash
-# 在本地克隆目录或解压后的源码目录执行
-pip install .
-
-# 或使用 pipx / uv 隔离安装
-pipx install .
-# uv tool install .
-```
-
-安装验证：
-
-```bash
+# 方式 A：离线本地安装为命令行工具
+pip install --no-deps --no-build-isolation .
 recman --version
-recman schema --json
-```
 
-也支持以模块方式运行：`python -m recman ...`。
-
-### 方式二：免安装单文件运行
-
-直接复制 `recman.py`，使用任意 Python 3.9+ 即可运行：
-
-```bash
+# 方式 B：单文件直接运行（免安装）
 python3 recman.py --version
 ```
 
-## 2 分钟快速上手
+---
 
-建议通过环境变量将账本放在研究目录之外，保持原文件夹零污染：
+## 快速上手
 
+### 1. 零侵入体验：直接体检现有项目（无需 `init`）
 ```bash
-export RECMAN_ROOT=./study_docs
-export RECMAN_STATE_DIR=./study_ledger
-
-# 1. 初始化账本
-recman init --label "Daylight-Study"
-
-# 2. 只读扫描未登记文件
-recman scan
-
-# 3. 登记阅读笔记、实验方案或决策备忘
-recman register 01_reading/daylight_note.md \
-  --title "自然光阅读笔记" --date 2026-12-20 --ver v1.0 \
-  --category reading --cite SynthDaylight2025_Han --evidence BG-1
-
-# 4. 原地修改后更新版本，或登记替代旧版的新文件
-recman revise 01_reading/daylight_note.md --ver v1.1 --date 2026-12-22 --note "补充第二篇文献"
-recman register 02_experiments/protocol_v2.md \
-  --title "采样方案修订版" --date 2026-12-24 --ver v2.0 \
-  --supersedes 02_experiments/protocol_v1.md --evidence Method-1
-
-# 5. 文件移动/改名后同步路径（保留原 file_id 与引文/证据关联）
-recman relocate REC-0002 03_decisions/final/desk_memo.md
-
-# 6. 检索、查看详情卡、预演并撤销误操作
-recman lookup Method-1
-recman show REC-0001
-recman undo --steps 1 --dry-run
-
-# 7. 导出清单 CSV、证据桥接 CSV、Markdown 履历与 JSON 备份包
-recman export --out-dir ./study_exports --formats all
+recman checkup --root ./my_project
+recman checkup --root ./my_project --json
 ```
 
-运行自带纯虚构合成示例（仅操作临时目录，不触碰真实文件）：
+### 2. 最小 4 步闭环（推荐把账本放在 `--root` 之外）
+```bash
+export RECMAN_ROOT=./my_project
+export RECMAN_STATE_DIR=./my_project_ledger   # 保持研究目录零隐藏文件污染
+
+# 第 1 步：初始化账本
+recman init --label "My-Study" --idempotent
+
+# 第 2 步：只登记关键里程碑成果
+recman register results/table1_v1.csv --title "主实验汇总表" \
+  --category table --evidence P1-EV-01 --idempotent
+
+# 第 3 步：日常一键体检（账本 + 磁盘指纹 + AGENTS.md/项目说明.md 显式引用）
+recman checkup
+
+# 第 4 步：导出面向 PaperRigor 的作用域桥接表与备份包
+recman export --out-dir ./exports_paper1 --formats all \
+  --manuscript-scope paper-1 --evidence-only
+```
+
+### 3. 老项目平滑接入（先预览，再核对，再原子提交）
+```bash
+recman baseline-draft --root ./legacy_project --dry-run
+recman baseline-draft --root ./legacy_project --out ./legacy_draft.csv
+recman register-batch ./legacy_draft.csv --dry-run
+recman register-batch ./legacy_draft.csv --accept-reviewed
+```
+
+### 4. 按 PaperRigor 稿件的 `evidence_ledger.csv` 精准反筛桥接表
+```bash
+recman export --out-dir ./paper1_bridge --formats bridge,json \
+  --manuscript-scope paper-1 \
+  --from-ledger ./paper1_manuscript/evidence_ledger.csv --json
+```
+
+---
+
+## AI Agent 直接调用
+
+无需部署 MCP 服务或常驻进程：将 `SKILL.md` 提供给任意支持终端的 Agent，并统一附加 `--json`（可置于子命令前或后）。运行 `recman schema --json` 可随时获取完整自描述命令与错误码契约。
+
+---
+
+## 可复现测试与实跑基准
+
+以下测试与基准脚本全部使用临时目录中的纯虚构合成文件：
 
 ```bash
+# 全量单元与集成测试
+python3 -m unittest discover -s tests -v
+
+# 有/无工具增益与误报率对比实跑基准
+python3 examples/ai_managed_project_benchmark.py
+
+# 快速入门与 Agent 工作流演示
 python3 examples/quickstart_demo.py
 python3 examples/agent_workflow_example.py
 ```
 
-## 配合 AI Agent 使用
+---
 
-直接向 Agent 提供 [`SKILL.md`](SKILL.md)，或让其运行 `recman schema --json` 自发现契约：
+## 许可证
 
-- 任意子命令前后均可附加 `--json`，无论成功、业务错误还是参数语法错误均在 `stdout` 输出统一 JSON 信封。
-- 写操作建议始终加 `--idempotent`，超时重试时返回 `ok: true, changed: false`，避免重复登记。
-- 遇到退出码 `5`（账本损坏或 WAL 未同步）时，运行 `verify --json` 并按 `error.recommended_action` 执行 `rebuild`、`rebuild --salvage` 或 `restore-backup`。
+- **原创代码**（`recman.py`、`examples/*.py`、`tests/*.py` 及打包配置）：采用官方 [PolyForm Noncommercial License 1.0.0](LICENSE)（`PolyForm-Noncommercial-1.0.0`）。
+- **原创文档与教学材料**（`README.md`、`README.zh-CN.md`、`SKILL.md`、`CHANGELOG.md`）：采用官方 [CC BY-NC-SA 4.0](LICENSE-DOCS)。
+- **声明与第三方说明**：详见 [NOTICE](NOTICE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-## 安全与边界说明
-
-- **账本备份不等同于原文件备份**：`bundle.json` 仅保存登记元数据、SHA-256 指纹与事务履历，不含原始文件内容，请照常备份本地研究文件。
-- **防污染与防注入**：`export` 默认禁止导出到 `--root` 内部（需显式 `--allow-inside-root`），CSV 默认转义电子表格公式前缀。
-- **跨平台加固**：Windows 入口自动配置 UTF-8 stdio、内核释放式并发锁（Linux/macOS `fcntl.flock`，Windows `msvcrt.locking`）、Windows 杀毒/云盘占用退避重试、以及 macOS APFS NFD 与 Linux/Windows NFC 文件名互通匹配。
-
-## 运行独立测试
-
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-## 维护者
-
-- **Kralie**（`https://github.com/Kralie/recman`）
-
-## 许可协议
-
-Copyright (c) 2026 Kralie.
-
-- **原创源码**（`recman.py`、`pyproject.toml`、`examples/*.py`、`tests/*.py`）：采用官方 **PolyForm Noncommercial License 1.0.0**（`PolyForm-Noncommercial-1.0.0`），详见 [`LICENSE`](LICENSE)。
-- **原创文档与教学材料**（`README.md`、`README.zh-CN.md`、`SKILL.md`、`CHANGELOG.md`）：采用 **CC BY-NC-SA 4.0**（`CC-BY-NC-SA-4.0`），详见 [`LICENSE-DOCS`](LICENSE-DOCS)。
-- **第三方许可与署名**：详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)（当前版本未打包任何第三方代码）。
+维护者：**Kralie**（`https://github.com/Kralie/recman`）

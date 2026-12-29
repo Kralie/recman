@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-recman — Lightweight Offline Research Record & Material Version Ledger CLI (v1.0.0rc1)
+recman — Lightweight Offline Research Record & Material Version Ledger CLI (v1.0.0rc2)
 
 Maintainer: Kralie (https://github.com/Kralie/recman)
 License: PolyForm Noncommercial License 1.0.0 (PolyForm-Noncommercial-1.0.0)
@@ -10,14 +10,14 @@ Design goals:
 - 100% offline: zero network calls, zero telemetry, zero external services.
 - Strictly read-only on managed research files: never renames, moves, edits, or
   deletes files inside the managed root directory.
+- Low-friction AI-managed workspace support: one-click `checkup` (works even without
+  an initialized ledger) auditing explicit file references in `AGENTS.md` / `项目说明.md`,
+  previewable `baseline-draft` for legacy projects (never guessing `supersedes` chains),
+  and PaperRigor-aligned scoped/freshness-stamped `evidence_bridge.csv`.
 - Plain-text human-readable state (registry.json + WAL append-only history.jsonl)
   stored in a dedicated state directory.
 - Uniform `--json` CLI contract + self-describing `schema --json` + concise
   Agent `SKILL.md` (no MCP daemon required).
-- Cross-platform release hardening (Linux / macOS / Windows):
-  UTF-8 stdio reconfiguration, kernel-released advisory locking (fcntl / msvcrt),
-  Windows-resilient atomic replacement, dot-path & Unicode NFC/NFD interoperability,
-  binary-corrupt WAL salvage, and pre-overwrite restore safety snapshots.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -39,7 +40,8 @@ import tempfile
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from urllib.parse import unquote
 
 try:
     import fcntl  # type: ignore[attr-defined]
@@ -51,10 +53,60 @@ try:
 except ImportError:  # pragma: no cover (non-Windows)
     msvcrt = None
 
-__version__ = "1.0.0rc1"
+__version__ = "1.0.0rc2"
 SCHEMA_VERSION = "1.0"
 API_VERSION = "1"
+BRIDGE_SCHEMA_VERSION = "1.1"
 SUPPORTED_EXPORT_FORMATS = ("csv", "bridge", "md", "json")
+
+DEFAULT_GUIDE_DOC_LOWER = {"agents.md"}
+DEFAULT_GUIDE_DOC_EXACT_NFC = {"项目说明.md"}
+
+MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\r\n]+)\)")
+INLINE_CODE_RE = re.compile(r"`([^`\r\n]+)`")
+FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+PLAUSIBLE_EXT_RE = re.compile(r"\.([A-Za-z0-9]{1,10})$")
+FILENAME_DATE_RE = re.compile(
+    r"(?:^|[^0-9])((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?:[^0-9]|$)"
+)
+FILENAME_VER_RE = re.compile(r"(?:^|[-_.])(v\d+(?:\.\d+)*)(?:[-_.]|$)", re.IGNORECASE)
+
+BACKUP_PATH_TOKENS = {
+    "backup",
+    "backups",
+    "bak",
+    "old",
+    "archive",
+    "archived",
+    "archives",
+    "deprecated",
+    "legacy",
+    "tmp",
+    "temp",
+    "copy",
+    "dup",
+    "duplicate",
+    "duplicates",
+    "trash",
+}
+BACKUP_CJK_SUBSTRINGS = ("备份", "副本", "旧版", "归档", "作废", "废弃")
+
+KNOWN_FILE_EXTENSIONS = {
+    "md", "txt", "rst", "tex", "bib", "cls", "sty",
+    "csv", "tsv", "xls", "xlsx", "ods",
+    "json", "jsonl", "yaml", "yml", "toml", "xml", "ini", "cfg",
+    "pdf", "doc", "docx", "ppt", "pptx", "odt", "odp", "rtf",
+    "png", "jpg", "jpeg", "gif", "svg", "tif", "tiff", "webp", "eps", "bmp",
+    "py", "r", "rmd", "qmd", "ipynb", "sh", "bash", "zsh", "ps1", "bat",
+    "sql", "js", "ts", "html", "htm", "css", "c", "cpp", "h", "java", "jl", "m", "mat",
+    "parquet", "feather", "h5", "hdf5", "h5ad", "nc", "rds", "rda", "rdata", "sav", "dta",
+    "pdb", "cif", "mmcif", "sdf", "mol", "mol2", "fasta", "fa", "fq", "fastq",
+    "vcf", "bed", "gff", "gff3", "gtf", "bam", "sam",
+    "zip", "tar", "gz", "tgz", "bz2", "xz", "7z",
+    "log", "out", "err", "dat", "raw", "bin", "npy", "npz", "pkl", "pt", "pth", "ckpt", "onnx",
+    "wav", "mp3", "mp4", "mov", "avi",
+}
 
 
 def _configure_stdio_utf8() -> None:
@@ -436,6 +488,326 @@ def discover_root_and_state(
     return root_path, state_path
 
 
+def is_default_guide_doc(rel_posix: str) -> bool:
+    """Return True if rel_posix is a default AI/project guide doc (AGENTS.md / agents.md / 项目说明.md)."""
+    base = posixpath.basename(rel_posix)
+    if base.lower() in DEFAULT_GUIDE_DOC_LOWER:
+        return True
+    if nfc_norm(base) in DEFAULT_GUIDE_DOC_EXACT_NFC:
+        return True
+    return False
+
+
+def _has_plausible_file_ext(token: str) -> bool:
+    base = posixpath.basename(token.rstrip("/"))
+    m = PLAUSIBLE_EXT_RE.search(base)
+    if not m:
+        return False
+    ext = m.group(1)
+    # Require at least one ASCII letter so versions/numbers like v1.0, 3.12, 0.05 are never mistaken for file extensions.
+    if not any(ch.isalpha() for ch in ext):
+        return False
+    # Reject bare leading-dot hidden names without basename like ".csv"
+    stem = base[: m.start()]
+    if not stem or stem == ".":
+        return False
+    return True
+
+
+def _clean_markdown_link_target(raw_target: str) -> Optional[str]:
+    """Normalize a Markdown link target and return None if it is external, anchor-only, or a placeholder."""
+    s = raw_target.strip()
+    if not s:
+        return None
+    if s.startswith("<") and ">" in s:
+        end_idx = s.find(">")
+        inner = s[1:end_idx].strip()
+        # Distinguish `<path with spaces.md>` from placeholder `<file_path>`
+        if not inner or ("/" not in inner and not _has_plausible_file_ext(inner)):
+            return None
+        s = inner
+    else:
+        # Strip optional title part: target "title" or target 'title'
+        parts = s.split(None, 1)
+        s = parts[0]
+
+    s = s.split("#", 1)[0].split("?", 1)[0].strip()
+    if not s:
+        return None
+    if URL_SCHEME_RE.match(s) or s.startswith("//") or s.startswith("~"):
+        return None
+    if any(ch in s for ch in ("<", ">", "{", "}", "*", "?", "|", '"', "'")):
+        return None
+    s = unquote(s).replace("\\", "/")
+    if not s or s.startswith("/") or s in (".", ".."):
+        return None
+    return s
+
+
+def _classify_inline_code_token(raw_token: str) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Classify an inline backtick span as an explicit local file reference candidate.
+    Returns (cleaned_token, candidate_kind) where candidate_kind is:
+      - 'inline_path' for explicit relative paths (with '/' and plausible extension or ./ / ../)
+      - 'bare_filename' for bare filenames with a known scientific/doc file extension
+      - None for commands, flags, URLs, ratios (yes/no, active/archived), versions, or placeholders.
+    """
+    s = raw_token.strip()
+    if not s or len(s) > 260:
+        return None, None
+    # Strip wrapping quotes occasionally used inside inline code
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        s = s[1:-1].strip()
+    if not s:
+        return None, None
+    if any(ch.isspace() for ch in s):
+        return None, None
+    if s.startswith(("-", "$", "~", "/", "#")) or URL_SCHEME_RE.match(s):
+        return None, None
+    if any(ch in s for ch in ("<", ">", "{", "}", "*", "?", "|", '"', "'", ";", "=", "(", ")", "[", "]", ",", ":")):
+        return None, None
+    s_norm = s.replace("\\", "/")
+    if s_norm in (".", "..", "./", "../"):
+        return None, None
+
+    if "/" in s_norm:
+        # Explicit relative path: must start with ./ or ../ OR end with a plausible file extension
+        # (so ratios/alternatives like `active/archived`, `yes/no`, `Linux/macOS`, `v1/v2` are ignored).
+        trimmed = s_norm.rstrip("/")
+        if s_norm.startswith(("./", "../")) or _has_plausible_file_ext(trimmed):
+            return s_norm, "inline_path"
+        return None, None
+
+    # Bare filename without '/': require a known file extension and reject version/numeric tokens
+    m = PLAUSIBLE_EXT_RE.search(s_norm)
+    if m and m.group(1).lower() in KNOWN_FILE_EXTENSIONS:
+        stem = s_norm[: m.start()]
+        if stem and not stem.startswith(".") and not re.match(r"^v?\d+(?:\.\d+)*$", stem, re.IGNORECASE):
+            return s_norm, "bare_filename"
+    return None, None
+
+
+def extract_explicit_doc_references(doc_rel_path: str, content: str) -> List[Dict[str, Any]]:
+    """
+    Extract explicit file/path references from a Markdown document while skipping fenced code blocks,
+    URLs, anchors, placeholders, CLI commands, and non-path slash alternatives.
+    """
+    refs: List[Dict[str, Any]] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for line_no, line in enumerate(content.splitlines(), start=1):
+        m_fence = FENCE_RE.match(line)
+        if m_fence:
+            marker = m_fence.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+            continue
+        if in_fence:
+            continue
+
+        seen_on_line: Set[str] = set()
+
+        def _consume_link(match: re.Match[str]) -> str:
+            raw_t = match.group(1)
+            cleaned = _clean_markdown_link_target(raw_t)
+            if cleaned and cleaned not in seen_on_line:
+                seen_on_line.add(cleaned)
+                refs.append(
+                    {
+                        "doc_path": doc_rel_path,
+                        "line": line_no,
+                        "raw_ref": cleaned,
+                        "candidate_kind": "markdown_link",
+                    }
+                )
+            return " " * len(match.group(0))
+
+        # Mask Markdown links before scanning inline backticks to avoid double-counting `[`a.csv`](a.csv)`
+        masked_line = MD_LINK_RE.sub(_consume_link, line)
+
+        for m_code in INLINE_CODE_RE.finditer(masked_line):
+            tok, kind = _classify_inline_code_token(m_code.group(1))
+            if tok and kind and tok not in seen_on_line:
+                seen_on_line.add(tok)
+                refs.append(
+                    {
+                        "doc_path": doc_rel_path,
+                        "line": line_no,
+                        "raw_ref": tok,
+                        "candidate_kind": kind,
+                    }
+                )
+
+    return refs
+
+
+def _norm_rel_candidate(base_dir: str, raw_target: str) -> Optional[str]:
+    """Join base_dir and raw_target in POSIX form; return None if it escapes root via '..'."""
+    joined = posixpath.join(base_dir, raw_target) if base_dir else raw_target
+    normed = posixpath.normpath(joined)
+    if normed in (".", "") or normed == ".." or normed.startswith("../") or normed.startswith("/"):
+        return None
+    return normed
+
+
+def _extract_filename_date(rel_posix: str) -> Optional[str]:
+    """Extract a valid calendar date YYYY-MM-DD from the file basename if explicitly present."""
+    base = posixpath.basename(rel_posix)
+    m = FILENAME_DATE_RE.search(base)
+    if not m:
+        return None
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    try:
+        return dt.date(y, mo, d).isoformat()
+    except ValueError:
+        return None
+
+
+def _extract_filename_version(rel_posix: str) -> str:
+    """Extract an explicit version token (e.g. v2, v1.2) from basename, defaulting to v1.0."""
+    stem = posixpath.splitext(posixpath.basename(rel_posix))[0]
+    matches = FILENAME_VER_RE.findall(stem)
+    if matches:
+        return matches[-1].lower()
+    return "v1.0"
+
+
+def _is_backup_or_copy_path(rel_posix: str) -> bool:
+    """Heuristic check used ONLY for deterministic duplicate-group canonical tie-breaking."""
+    nfc_path = nfc_norm(rel_posix)
+    if any(sub in nfc_path for sub in BACKUP_CJK_SUBSTRINGS):
+        return True
+    low = nfc_path.lower()
+    for part in low.split("/"):
+        tokens = [t for t in re.split(r"[^a-z0-9]+", part) if t]
+        if any(t in BACKUP_PATH_TOKENS for t in tokens):
+            return True
+    return False
+
+
+def _infer_title_from_path(rel_posix: str) -> str:
+    """Generate a clean human-readable draft title from basename."""
+    stem = posixpath.splitext(posixpath.basename(rel_posix))[0]
+    cleaned = re.sub(r"^(?:19|20)\d{2}[-_.]?(?:0[1-9]|1[0-2])[-_.]?(?:0[1-9]|[12]\d|3[01])[-_.\s]*", "", stem)
+    cleaned = re.sub(r"[_]+", " ", cleaned).strip(" -_.")
+    return cleaned or stem or posixpath.basename(rel_posix)
+
+
+def _infer_category_from_path(rel_posix: str) -> str:
+    """Light, non-binding category suggestion for baseline-draft CSV."""
+    low = rel_posix.lower()
+    parts = low.split("/")
+    ext = posixpath.splitext(low)[1]
+    dir_tokens = set()
+    for seg in parts[:-1]:
+        dir_tokens.update(t for t in re.split(r"[^a-z0-9]+", seg) if t)
+    if dir_tokens & {"experiments", "experiment", "exp", "raw", "runs", "measurements", "lab"}:
+        return "experiment"
+    if dir_tokens & {"reading", "readings", "lit", "literature", "papers", "refs", "references"}:
+        return "reading"
+    if dir_tokens & {"decision", "decisions", "meeting", "meetings", "log", "logs", "notes"}:
+        return "decision"
+    if dir_tokens & {"table", "tables", "results", "summary", "metrics", "data", "processed"}:
+        return "table"
+    if dir_tokens & {"fig", "figs", "figure", "figures", "plot", "plots", "charts"}:
+        return "figure"
+    if dir_tokens & {"draft", "drafts", "manuscript", "manuscripts", "paper", "writing"}:
+        return "draft"
+    if dir_tokens & {"script", "scripts", "src", "code", "notebooks"} or ext in (".py", ".r", ".sh", ".ipynb", ".jl"):
+        return "code"
+    if ext in (".csv", ".tsv", ".xlsx", ".xls", ".parquet"):
+        return "table"
+    if ext in (".png", ".svg", ".jpg", ".jpeg", ".pdf", ".eps"):
+        return "figure"
+    return "general"
+
+
+def _parse_bool_cell(val: Optional[str]) -> bool:
+    if val is None:
+        return False
+    return val.strip().lower() in ("true", "1", "yes", "y", "待核对")
+
+
+def _parse_paperrigor_ledger(ledger_path: Path) -> Dict[str, Any]:
+    """
+    Read-only parser for PaperRigor's evidence_ledger.csv (`source_ref` column).
+    Extracts `recman:<id>` and `file:<rel_path>` references while gracefully ignoring
+    external bibliography references (`bib:<key>`).
+    """
+    if not ledger_path.exists() or not ledger_path.is_file():
+        raise RecmanError(
+            f"指定的 PaperRigor evidence_ledger.csv 不存在: {ledger_path}",
+            code="FILE_NOT_FOUND",
+            exit_code=EXIT_CODES["NOT_FOUND"],
+            details={"ledger_file": str(ledger_path)},
+        )
+    try:
+        raw_text = ledger_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise RecmanError(
+            f"evidence_ledger.csv 不是有效的 UTF-8 编码文件: {ledger_path} ({exc})",
+            code="ENCODING_ERROR",
+            exit_code=1,
+            details={"ledger_file": str(ledger_path)},
+        ) from exc
+
+    reader = csv.DictReader(io.StringIO(raw_text))
+    if not reader.fieldnames or "source_ref" not in reader.fieldnames:
+        raise RecmanError(
+            f"evidence_ledger.csv 缺少 source_ref 列，当前列: {reader.fieldnames}",
+            code="VALIDATION_ERROR",
+            exit_code=1,
+            details={"ledger_file": str(ledger_path), "actual_columns": reader.fieldnames},
+        )
+
+    recman_tokens: List[Dict[str, str]] = []
+    file_refs: List[Dict[str, str]] = []
+    bare_tokens: List[Dict[str, str]] = []
+    ignored_bib_refs: List[str] = []
+    total_rows = 0
+
+    for row in reader:
+        if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
+            continue
+        total_rows += 1
+        claim_id = (row.get("claim_id") or "").strip()
+        raw_ref_cell = (row.get("source_ref") or "").strip()
+        if not raw_ref_cell:
+            continue
+        # Support multiple semicolon-separated refs in one source_ref cell
+        for part in [p.strip() for p in raw_ref_cell.split(";") if p.strip()]:
+            low = part.lower()
+            if low.startswith("bib:"):
+                ignored_bib_refs.append(part)
+            elif low.startswith("recman:"):
+                tok = part[len("recman:") :].strip()
+                if tok:
+                    recman_tokens.append({"claim_id": claim_id, "raw": part, "token": tok})
+            elif low.startswith("file:"):
+                rel = strip_leading_dot_slash(part[len("file:") :].strip())
+                if rel:
+                    file_refs.append({"claim_id": claim_id, "raw": part, "rel_path": rel})
+            else:
+                bare_tokens.append({"claim_id": claim_id, "raw": part, "token": part})
+
+    return {
+        "ledger_file": str(ledger_path.resolve()),
+        "total_rows": total_rows,
+        "recman_tokens": recman_tokens,
+        "file_refs": file_refs,
+        "bare_tokens": bare_tokens,
+        "ignored_bib_refs": sorted(set(ignored_bib_refs)),
+    }
+
+
 def get_schema_specification() -> Dict[str, Any]:
     """Self-describing machine-readable CLI contract for Agents."""
     return {
@@ -443,10 +815,13 @@ def get_schema_specification() -> Dict[str, Any]:
         "tool_version": __version__,
         "api_version": API_VERSION,
         "schema_version": SCHEMA_VERSION,
+        "bridge_schema_version": BRIDGE_SCHEMA_VERSION,
         "invariants": {
             "offline": True,
             "zero_external_dependencies": True,
             "read_only_managed_root": True,
+            "never_edits_user_docs": True,
+            "never_guesses_supersedes_by_default": True,
             "wal_write_order": "history.jsonl (fsync) -> registry.json (atomic replace)",
             "backup_scope": "metadata_and_sha256_only_not_file_blobs",
             "default_date_timezone": "host_local_clock (may be UTC in containers; pass explicit --date YYYY-MM-DD when local calendar date matters)",
@@ -488,6 +863,20 @@ def get_schema_specification() -> Dict[str, Any]:
         "exit_codes": EXIT_CODES,
         "commands": {
             "schema": {"mutating": False, "idempotent": True, "dry_run": False, "desc": "Output this machine-readable CLI contract"},
+            "checkup": {
+                "mutating": False,
+                "idempotent": True,
+                "dry_run": False,
+                "args": "[--docs PATH ...] [--no-docs] [--ignore GLOB ...] [--include-unlisted]",
+                "desc": "One-click daily read-only checkup (ledger verify + SHA-256 disk scan + explicit doc-reference audit for AGENTS.md / 项目说明.md); works even before init",
+            },
+            "baseline-draft": {
+                "mutating": False,
+                "idempotent": True,
+                "dry_run": True,
+                "args": "[--out CSV_FILE] [--ignore GLOB ...] [--include-docs] [--allow-inside-root] [--dry-run]",
+                "desc": "Previewable read-only legacy baseline backfill draft CSV with duplicate tie-breaking and date provenance; never guesses supersedes chains",
+            },
             "init": {"mutating": True, "idempotent": True, "dry_run": False, "args": "[--label STR] [--idempotent]"},
             "scan": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[--ignore GLOB ...] [--all-untracked]"},
             "duplicates": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[--ignore GLOB ...]"},
@@ -497,7 +886,12 @@ def get_schema_specification() -> Dict[str, Any]:
                 "dry_run": False,
                 "args": "<path> --title STR [--date YYYY-MM-DD] [--ver STR] [--category STR] [--note STR] [--file-id ID] [--cite KEY ...] [--evidence ID ...] [--supersedes ID_OR_PATH] [--allow-duplicate] [--idempotent]",
             },
-            "register-batch": {"mutating": True, "idempotent": False, "dry_run": True, "args": "<csv_file> [--allow-duplicate] [--dry-run]"},
+            "register-batch": {
+                "mutating": True,
+                "idempotent": False,
+                "dry_run": True,
+                "args": "<csv_file> [--allow-duplicate] [--accept-reviewed] [--dry-run]",
+            },
             "show": {"mutating": False, "idempotent": True, "dry_run": False, "args": "<id_or_path>"},
             "revise": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> --ver STR [--date YYYY-MM-DD] [--note STR] [--title STR] [--force-same-hash] [--idempotent]"},
             "update": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> [--title STR] [--date YYYY-MM-DD] [--ver STR] [--category STR] [--note STR] [--supersedes ID_OR_PATH | --clear-supersedes] [--idempotent]"},
@@ -511,10 +905,69 @@ def get_schema_specification() -> Dict[str, Any]:
             "history": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[--limit N] [--id ID]"},
             "undo": {"mutating": True, "idempotent": True, "dry_run": True, "args": "[--steps N | --to TX-XXXX] [--dry-run] [--idempotent] (idempotent supported with --to TX-XXXX)"},
             "redo": {"mutating": True, "idempotent": False, "dry_run": True, "args": "[--steps N] [--dry-run]"},
-            "export": {"mutating": False, "idempotent": True, "dry_run": False, "args": "--out-dir DIR [--formats all|csv,bridge,md,json] [--utf8-bom] [--no-csv-escape] [--allow-inside-root]"},
+            "export": {
+                "mutating": False,
+                "idempotent": True,
+                "dry_run": False,
+                "args": "--out-dir DIR [--formats all|csv,bridge,md,json] [--manuscript-scope STR] [--evidence-only] [--evidence-filter ID_OR_PREFIX ...] [--from-ledger LEDGER_CSV] [--utf8-bom] [--no-csv-escape] [--allow-inside-root]",
+            },
             "restore-backup": {"mutating": True, "idempotent": True, "dry_run": True, "args": "<bundle.json> [--force] [--idempotent] [--dry-run]"},
             "verify": {"mutating": False, "idempotent": True, "dry_run": False, "args": ""},
             "rebuild": {"mutating": True, "idempotent": True, "dry_run": True, "args": "[--salvage] [--dry-run]"},
+        },
+        "contracts": {
+            "baseline_draft_csv": {
+                "columns": [
+                    "draft_action",
+                    "needs_review",
+                    "rel_path",
+                    "title",
+                    "record_date",
+                    "date_source",
+                    "version",
+                    "category",
+                    "supersedes",
+                    "cite_keys",
+                    "evidence_ids",
+                    "note",
+                    "duplicate_of",
+                    "sha256_12",
+                    "size_bytes",
+                ],
+                "valid_draft_actions": ["register", "skip_duplicate", "skip", "ignore"],
+                "needs_review_gate": "register-batch fails closed with DRAFT_NEEDS_REVIEW on both --dry-run and commit if any row with draft_action=register has needs_review=true unless edited to false or --accept-reviewed is passed",
+            },
+            "evidence_bridge_csv_v1_1": {
+                "columns": [
+                    "file_id",
+                    "evidence_id",
+                    "cite_keys",
+                    "title",
+                    "version",
+                    "record_date",
+                    "rel_path",
+                    "sha256_12",
+                    "supersedes",
+                    "record_status",
+                    "sync_status",
+                    "superseded_by",
+                    "bridge_ref",
+                    "file_ref",
+                    "manuscript_scope",
+                    "exported_at",
+                    "sha256",
+                ],
+                "from_ledger_input": "Reads PaperRigor evidence_ledger.csv read-only: requires source_ref column (optional claim_id column; multi-ref cells split on ';', ',', or whitespace); matches recman:<id> and file:<rel_path> while gracefully ignoring bib:<key>",
+                "bridge_meta_shapes": {
+                    "matched_ledger_refs": "list of objects [{claim_id, source_ref, ...}]",
+                    "unmatched_ledger_refs": "list of objects [{claim_id, source_ref}]",
+                    "ignored_bib_refs": "list of strings ['bib:...']",
+                },
+            },
+            "checkup_semantics": {
+                "issue_count": "Total finding items across ledger/disk/doc checks (whereas recommended_actions deduplicates into actionable suggestions)",
+                "zero_ledger_state_dir": "When ledger_initialized is false, data.state_dir shows the configured/default path only and is NOT created on disk",
+            },
         },
     }
 
@@ -978,10 +1431,10 @@ class RecordLedger:
             rec = reg["records"].get(cur)
             cur = rec.get("supersedes") if rec else None
 
-    def scan_filesystem(
+    def _walk_disk_files(
         self, extra_ignores: Optional[Sequence[str]] = None
-    ) -> Dict[str, Any]:
-        """Read-only scan of root directory; computes SHA-256 and classifies state cleanly."""
+    ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, str]]]:
+        """Strictly read-only walk of self.root returning (files_on_disk, warnings)."""
         if not self.root.exists() or not self.root.is_dir():
             raise RecmanError(
                 f"受管根目录不存在或不是目录: {self.root}",
@@ -1051,8 +1504,25 @@ class RecordLedger:
                         {"path": rel_posix, "type": "read_error", "message": str(exc)}
                     )
 
-        reg = self.load_registry() if self.exists() else {"records": {}}
-        records: Dict[str, Dict[str, Any]] = reg.get("records", {})
+        return files_on_disk, warnings
+
+    def scan_filesystem(
+        self,
+        extra_ignores: Optional[Sequence[str]] = None,
+        _records_override: Optional[Dict[str, Dict[str, Any]]] = None,
+        _disk_cache: Optional[Tuple[Dict[str, Dict[str, Any]], List[Dict[str, str]]]] = None,
+    ) -> Dict[str, Any]:
+        """Read-only scan of root directory; computes SHA-256 and classifies state cleanly."""
+        if _disk_cache is not None:
+            files_on_disk, warnings = _disk_cache
+        else:
+            files_on_disk, warnings = self._walk_disk_files(extra_ignores=extra_ignores)
+
+        if _records_override is not None:
+            records = _records_override
+        else:
+            reg = self.load_registry() if self.exists() else {"records": {}}
+            records = reg.get("records", {})
         superseded_by_map = build_superseded_by_map(records)
 
         hash_to_disk_paths: Dict[str, List[str]] = {}
@@ -1231,6 +1701,728 @@ class RecordLedger:
             "untracked": untracked_items,
             "duplicate_groups": duplicate_groups,
             "empty_files": sorted(empty_files),
+            "warnings": warnings,
+        }
+
+    def _audit_doc_references(
+        self,
+        files_on_disk: Dict[str, Dict[str, Any]],
+        records: Dict[str, Dict[str, Any]],
+        scan_res: Dict[str, Any],
+        explicit_docs: Optional[Sequence[str]] = None,
+        include_unlisted: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Strictly read-only audit of explicit file references inside guide docs
+        (default: AGENTS.md / agents.md / 项目说明.md anywhere under root).
+        Never edits documents and never guesses semantic mentions.
+        """
+        doc_paths: List[str] = []
+        if explicit_docs:
+            seen_docs: Set[str] = set()
+            for raw_doc in explicit_docs:
+                rel_doc = normalize_rel_path(self.root, Path(raw_doc))
+                full_doc = self.root / rel_doc
+                if not full_doc.exists() or not full_doc.is_file():
+                    raise RecmanError(
+                        f"指定的说明文档不存在: {rel_doc}",
+                        code="FILE_NOT_FOUND",
+                        exit_code=EXIT_CODES["NOT_FOUND"],
+                        details={"doc_path": rel_doc},
+                    )
+                if rel_doc not in seen_docs:
+                    seen_docs.add(rel_doc)
+                    doc_paths.append(rel_doc)
+            doc_paths.sort()
+        else:
+            doc_paths = sorted(rp for rp in files_on_disk if is_default_guide_doc(rp))
+
+        # Build fast lookup maps for disk files, basenames, and ledger records
+        nfc_to_disk: Dict[str, List[str]] = {}
+        basename_to_disk: Dict[str, List[str]] = {}
+        for rp in sorted(files_on_disk.keys()):
+            nfc_to_disk.setdefault(nfc_norm(rp), []).append(rp)
+            basename_to_disk.setdefault(nfc_norm(posixpath.basename(rp)), []).append(rp)
+
+        def _match_disk_file(cand: str) -> Optional[str]:
+            c = cand.rstrip("/")
+            if not c:
+                return None
+            if c in files_on_disk:
+                return c
+            nfc_hits = nfc_to_disk.get(nfc_norm(c), [])
+            if len(nfc_hits) == 1:
+                return nfc_hits[0]
+            return None
+
+        def _match_disk_dir(cand: str) -> Optional[str]:
+            c = cand.rstrip("/")
+            if not c:
+                return None
+            full = self.root / c
+            try:
+                if full.exists() and full.is_dir() and not full.is_symlink():
+                    full.resolve().relative_to(self.root)
+                    return c
+            except (OSError, ValueError):
+                return None
+            return None
+
+        sup_map = build_superseded_by_map(records)
+        path_to_records: Dict[str, List[Dict[str, Any]]] = {}
+        basename_to_records: Dict[str, List[Dict[str, Any]]] = {}
+        for fid, rec in sorted(records.items()):
+            rp = rec["rel_path"]
+            path_to_records.setdefault(nfc_norm(rp), []).append(rec)
+            basename_to_records.setdefault(nfc_norm(posixpath.basename(rp)), []).append(rec)
+
+        modified_by_fid: Dict[str, Dict[str, Any]] = {m["file_id"]: m for m in scan_res.get("modified", [])}
+        moved_by_old_path: Dict[str, List[str]] = {}
+        for mv in scan_res.get("moved", []):
+            moved_by_old_path.setdefault(nfc_norm(mv["old_rel_path"]), []).extend(mv.get("candidate_paths", []))
+
+        dup_group_by_path: Dict[str, Dict[str, Any]] = {}
+        for grp in scan_res.get("duplicate_groups", []):
+            for f in grp["files"]:
+                dup_group_by_path[f["rel_path"]] = grp
+
+        broken_refs: List[Dict[str, Any]] = []
+        modified_refs: List[Dict[str, Any]] = []
+        superseded_refs: List[Dict[str, Any]] = []
+        duplicate_refs: List[Dict[str, Any]] = []
+        doc_warnings: List[Dict[str, Any]] = []
+        referenced_disk_files: Set[str] = set()
+        total_explicit_refs = 0
+        resolved_ok_refs = 0
+        ignored_conceptual_mentions = 0
+
+        for doc_rel in doc_paths:
+            full_doc = self.root / doc_rel
+            try:
+                content = full_doc.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError) as exc:
+                doc_warnings.append(
+                    {"doc_path": doc_rel, "type": "doc_read_error", "message": str(exc)}
+                )
+                continue
+
+            doc_dir = posixpath.dirname(doc_rel)
+            raw_refs = extract_explicit_doc_references(doc_rel, content)
+
+            for item in raw_refs:
+                raw_ref = item["raw_ref"]
+                cand_kind = item["candidate_kind"]
+                line_no = item["line"]
+
+                # Build ordered resolution candidates: doc-relative first, then root-relative
+                candidates: List[str] = []
+                rel_from_doc = _norm_rel_candidate(doc_dir, raw_ref)
+                if rel_from_doc is not None:
+                    candidates.append(rel_from_doc)
+                if doc_dir and not raw_ref.startswith(("./", "../")):
+                    rel_from_root = _norm_rel_candidate("", raw_ref)
+                    if rel_from_root is not None and rel_from_root not in candidates:
+                        candidates.append(rel_from_root)
+
+                if not candidates:
+                    doc_warnings.append(
+                        {
+                            "doc_path": doc_rel,
+                            "line": line_no,
+                            "raw_ref": raw_ref,
+                            "type": "outside_root_ref_skipped",
+                            "message": "引用路径指向受管根目录之外，已跳过",
+                        }
+                    )
+                    continue
+
+                resolved_file: Optional[str] = None
+                resolved_dir: Optional[str] = None
+                matched_recs: List[Dict[str, Any]] = []
+
+                for cand in candidates:
+                    hit_f = _match_disk_file(cand)
+                    if hit_f is not None:
+                        resolved_file = hit_f
+                        break
+                    hit_d = _match_disk_dir(cand)
+                    if hit_d is not None:
+                        resolved_dir = hit_d
+                        break
+
+                # For bare filenames, also allow unique basename resolution on disk or ledger
+                if resolved_file is None and resolved_dir is None and cand_kind == "bare_filename":
+                    base_nfc = nfc_norm(posixpath.basename(raw_ref))
+                    disk_base_hits = basename_to_disk.get(base_nfc, [])
+                    if len(disk_base_hits) == 1:
+                        resolved_file = disk_base_hits[0]
+                    elif len(disk_base_hits) > 1:
+                        # Ambiguous bare filename on disk: prefer one in doc_dir subtree if unique
+                        sub_prefix = (doc_dir + "/") if doc_dir else ""
+                        sub_hits = [p for p in disk_base_hits if p.startswith(sub_prefix)] if sub_prefix else disk_base_hits
+                        if len(sub_hits) == 1:
+                            resolved_file = sub_hits[0]
+                    if resolved_file is None:
+                        rec_base_hits = basename_to_records.get(base_nfc, [])
+                        if rec_base_hits:
+                            matched_recs = rec_base_hits
+
+                if resolved_dir is not None:
+                    total_explicit_refs += 1
+                    resolved_ok_refs += 1
+                    continue
+
+                if resolved_file is not None:
+                    total_explicit_refs += 1
+                    referenced_disk_files.add(resolved_file)
+                    matched_recs = path_to_records.get(nfc_norm(resolved_file), [])
+                    active_recs = [r for r in matched_recs if r.get("status", "active") == "active"]
+                    check_recs = active_recs if active_recs else matched_recs
+
+                    had_issue = False
+                    for rec in check_recs:
+                        fid = rec["file_id"]
+                        if fid in modified_by_fid:
+                            m_info = modified_by_fid[fid]
+                            modified_refs.append(
+                                {
+                                    "doc_path": doc_rel,
+                                    "line": line_no,
+                                    "raw_ref": raw_ref,
+                                    "ref_kind": cand_kind,
+                                    "resolved_path": resolved_file,
+                                    "file_id": fid,
+                                    "version": rec.get("version", ""),
+                                    "recorded_sha256_12": m_info["recorded_sha256_12"],
+                                    "disk_sha256_12": m_info["disk_sha256_12"],
+                                }
+                            )
+                            had_issue = True
+
+                        sup_by = sup_map.get(fid, [])
+                        if sup_by or rec.get("status", "active") == "archived":
+                            repl_paths = [
+                                records[nfid]["rel_path"]
+                                for nfid in sup_by
+                                if nfid in records
+                            ]
+                            superseded_refs.append(
+                                {
+                                    "doc_path": doc_rel,
+                                    "line": line_no,
+                                    "raw_ref": raw_ref,
+                                    "ref_kind": cand_kind,
+                                    "resolved_path": resolved_file,
+                                    "file_id": fid,
+                                    "version": rec.get("version", ""),
+                                    "record_status": rec.get("status", "active"),
+                                    "superseded_by": sup_by,
+                                    "replacement_paths": repl_paths,
+                                }
+                            )
+                            had_issue = True
+
+                    if resolved_file in dup_group_by_path:
+                        grp = dup_group_by_path[resolved_file]
+                        other_paths = [
+                            f["rel_path"]
+                            for f in grp["files"]
+                            if f["rel_path"] != resolved_file
+                        ]
+                        duplicate_refs.append(
+                            {
+                                "doc_path": doc_rel,
+                                "line": line_no,
+                                "raw_ref": raw_ref,
+                                "ref_kind": cand_kind,
+                                "resolved_path": resolved_file,
+                                "sha256_12": grp["sha256_12"],
+                                "duplicate_paths": other_paths,
+                            }
+                        )
+                        had_issue = True
+
+                    if not had_issue:
+                        resolved_ok_refs += 1
+                    continue
+
+                # File does not exist on disk at resolved candidates
+                if not matched_recs:
+                    for cand in candidates:
+                        r_hits = path_to_records.get(nfc_norm(cand), [])
+                        if r_hits:
+                            matched_recs = r_hits
+                            break
+
+                # Bare filenames that match neither disk nor ledger are treated as conceptual/external mentions (0 FP)
+                if cand_kind == "bare_filename" and not matched_recs:
+                    ignored_conceptual_mentions += 1
+                    continue
+
+                total_explicit_refs += 1
+                primary_cand = candidates[0]
+                tracked_fids = sorted({r["file_id"] for r in matched_recs})
+
+                # Collect read-only move candidate hints (from ledger SHA-256 move detection or exact disk basename)
+                move_hints: List[str] = []
+                for cand in candidates:
+                    move_hints.extend(moved_by_old_path.get(nfc_norm(cand), []))
+                for rec in matched_recs:
+                    move_hints.extend(moved_by_old_path.get(nfc_norm(rec["rel_path"]), []))
+                base_hits = basename_to_disk.get(nfc_norm(posixpath.basename(primary_cand)), [])
+                for bh in base_hits:
+                    if bh not in move_hints:
+                        move_hints.append(bh)
+                move_hints = sorted(set(move_hints))
+
+                broken_refs.append(
+                    {
+                        "doc_path": doc_rel,
+                        "line": line_no,
+                        "raw_ref": raw_ref,
+                        "ref_kind": "tracked_filename" if cand_kind == "bare_filename" else cand_kind,
+                        "resolved_path": primary_cand,
+                        "tracked_file_ids": tracked_fids,
+                        "moved_candidate_paths": move_hints,
+                    }
+                )
+
+        unlisted_files: List[str] = []
+        if include_unlisted:
+            doc_set = set(doc_paths)
+            unlisted_files = sorted(
+                rp for rp in files_on_disk if rp not in referenced_disk_files and rp not in doc_set
+            )
+
+        return {
+            "docs_scanned": doc_paths,
+            "referenced_disk_files": sorted(referenced_disk_files),
+            "summary": {
+                "docs_scanned": len(doc_paths),
+                "explicit_references_checked": total_explicit_refs,
+                "resolved_ok": resolved_ok_refs,
+                "broken_doc_references": len(broken_refs),
+                "modified_doc_references": len(modified_refs),
+                "superseded_doc_references": len(superseded_refs),
+                "duplicate_doc_references": len(duplicate_refs),
+                "ignored_conceptual_mentions": ignored_conceptual_mentions,
+                "unlisted_files": len(unlisted_files) if include_unlisted else None,
+            },
+            "broken_doc_references": broken_refs,
+            "modified_doc_references": modified_refs,
+            "superseded_doc_references": superseded_refs,
+            "duplicate_doc_references": duplicate_refs,
+            "unlisted_files": unlisted_files if include_unlisted else [],
+            "warnings": doc_warnings,
+        }
+
+    def checkup(
+        self,
+        docs: Optional[Sequence[str]] = None,
+        check_docs: bool = True,
+        extra_ignores: Optional[Sequence[str]] = None,
+        include_unlisted: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        One-click daily read-only checkup combining:
+          1. Ledger integrity check (if initialized; works cleanly even before `init`),
+          2. Read-only SHA-256 filesystem scan (modified, moved, missing, duplicate groups),
+          3. Explicit file-reference audit across AGENTS.md / 项目说明.md (or --docs).
+        Strictly read-only: never modifies user documents, research files, or ledger state.
+        """
+        disk_cache = self._walk_disk_files(extra_ignores=extra_ignores)
+        files_on_disk, _ = disk_cache
+
+        ledger_initialized = self.registry_path.exists() or self.history_path.exists()
+        records: Dict[str, Dict[str, Any]] = {}
+        ledger_integrity: Dict[str, Any]
+        integrity_ok = True
+
+        if ledger_initialized:
+            try:
+                integrity = self.inspect_integrity()
+                ledger_integrity = {"initialized": True, "ok": True, **integrity}
+                reg = self.load_registry()
+                records = reg.get("records", {})
+            except RecmanError as exc:
+                integrity_ok = False
+                ledger_integrity = {
+                    "initialized": True,
+                    "ok": False,
+                    "status": exc.code.lower(),
+                    "code": exc.code,
+                    "message": exc.message,
+                    "recommended_action": exc.recommended_action,
+                    "details": exc.details,
+                }
+        else:
+            ledger_integrity = {
+                "initialized": False,
+                "ok": True,
+                "status": "uninitialized",
+                "message": "当前目录尚未初始化 recman 账本，已执行零侵入只读体检（显式文档引用与重复内容检测）。",
+            }
+
+        scan_res = self.scan_filesystem(
+            extra_ignores=extra_ignores,
+            _records_override=records,
+            _disk_cache=disk_cache,
+        )
+
+        if check_docs:
+            doc_audit = self._audit_doc_references(
+                files_on_disk=files_on_disk,
+                records=records,
+                scan_res=scan_res,
+                explicit_docs=docs,
+                include_unlisted=include_unlisted,
+            )
+        else:
+            doc_audit = {
+                "docs_scanned": [],
+                "referenced_disk_files": [],
+                "summary": {
+                    "docs_scanned": 0,
+                    "explicit_references_checked": 0,
+                    "resolved_ok": 0,
+                    "broken_doc_references": 0,
+                    "modified_doc_references": 0,
+                    "superseded_doc_references": 0,
+                    "duplicate_doc_references": 0,
+                    "ignored_conceptual_mentions": 0,
+                    "unlisted_files": None,
+                },
+                "broken_doc_references": [],
+                "modified_doc_references": [],
+                "superseded_doc_references": [],
+                "duplicate_doc_references": [],
+                "unlisted_files": [],
+                "warnings": [],
+            }
+
+        actions: List[Dict[str, Any]] = []
+        if not integrity_ok:
+            rec_cmd = ledger_integrity.get("recommended_action") or "rebuild"
+            actions.append(
+                {
+                    "priority": "high",
+                    "category": "ledger_integrity",
+                    "message": ledger_integrity.get("message", "账本一致性校验失败"),
+                    "suggested_command": f"recman {rec_cmd}",
+                }
+            )
+        for br in doc_audit["broken_doc_references"]:
+            hint = (
+                f"；磁盘疑似迁移候选: {', '.join(br['moved_candidate_paths'])}"
+                if br["moved_candidate_paths"]
+                else ""
+            )
+            actions.append(
+                {
+                    "priority": "high",
+                    "category": "broken_doc_reference",
+                    "message": f"{br['doc_path']}:{br['line']} 引用了不存在的路径 `{br['raw_ref']}`{hint}（recman 不自动改文档，请人工或由 AI 确认后更新说明文档）",
+                    "suggested_command": None,
+                }
+            )
+        for sup in doc_audit["superseded_doc_references"]:
+            repl = f" -> 新版 {', '.join(sup['replacement_paths'])}" if sup["replacement_paths"] else ""
+            actions.append(
+                {
+                    "priority": "high",
+                    "category": "superseded_doc_reference",
+                    "message": f"{sup['doc_path']}:{sup['line']} 仍指向已替代/归档条目 {sup['file_id']} (`{sup['resolved_path']}`{repl})，请确认说明文档是否需要改引新版",
+                    "suggested_command": None,
+                }
+            )
+        for m in scan_res["modified"]:
+            actions.append(
+                {
+                    "priority": "medium",
+                    "category": "modified_on_disk",
+                    "message": f"{m['file_id']} (`{m['rel_path']}`) 磁盘指纹已变更 ({m['recorded_sha256_12']} -> {m['disk_sha256_12']})",
+                    "suggested_command": f"recman revise {m['file_id']} --ver <new_ver>",
+                }
+            )
+        for mv in scan_res["moved"]:
+            cand0 = mv["candidate_paths"][0]
+            actions.append(
+                {
+                    "priority": "medium",
+                    "category": "moved_on_disk",
+                    "message": f"{mv['file_id']} (`{mv['old_rel_path']}`) 疑似改名或移动至 `{cand0}`",
+                    "suggested_command": f"recman relocate {mv['file_id']} \"{cand0}\"",
+                }
+            )
+        for ms in scan_res["missing"]:
+            actions.append(
+                {
+                    "priority": "medium",
+                    "category": "missing_on_disk",
+                    "message": f"{ms['file_id']} (`{ms['rel_path']}`) 在磁盘上缺失",
+                    "suggested_command": f"recman archive {ms['file_id']}",
+                }
+            )
+        for grp in scan_res["duplicate_groups"]:
+            paths = ", ".join(f["rel_path"] for f in grp["files"])
+            actions.append(
+                {
+                    "priority": "low",
+                    "category": "duplicate_content",
+                    "message": f"检测到 {len(grp['files'])} 个完全相同内容文件 ({grp['sha256_12']}, {grp['size_bytes']} B): {paths}",
+                    "suggested_command": None,
+                }
+            )
+
+        issue_total = (
+            (0 if integrity_ok else 1)
+            + len(scan_res["modified"])
+            + len(scan_res["moved"])
+            + len(scan_res["missing"])
+            + len(scan_res["duplicate_groups"])
+            + len(doc_audit["broken_doc_references"])
+            + len(doc_audit["modified_doc_references"])
+            + len(doc_audit["superseded_doc_references"])
+            + len(doc_audit["duplicate_doc_references"])
+        )
+
+        return {
+            "checked_at": utc_now_iso(),
+            "root": str(self.root),
+            "state_dir": str(self.state_dir),
+            "ledger_initialized": ledger_initialized,
+            "overall_status": "clean" if issue_total == 0 else "attention",
+            "issue_count": issue_total,
+            "ledger_integrity": ledger_integrity,
+            "scan_summary": scan_res["summary"],
+            "modified": scan_res["modified"],
+            "moved": scan_res["moved"],
+            "missing": scan_res["missing"],
+            "duplicate_groups": scan_res["duplicate_groups"],
+            "empty_files": scan_res["empty_files"],
+            "doc_audit": doc_audit,
+            "recommended_actions": actions,
+            "warnings": scan_res["warnings"] + doc_audit["warnings"],
+        }
+
+    def baseline_draft(
+        self,
+        out_path: Optional[Path] = None,
+        extra_ignores: Optional[Sequence[str]] = None,
+        include_docs: bool = False,
+        allow_inside_root: bool = False,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Generate a previewable legacy baseline backfill draft CSV from the current disk snapshot.
+        - Strictly read-only on `--root` and ledger.
+        - Deterministic duplicate-group folding (doc-referenced > non-backup > shallower > lexicographic).
+        - Tracks date provenance (`filename` vs `mtime_inferred`) and marks inferred dates `needs_review=true`.
+        - NEVER guesses `supersedes` chains by default (`supersedes` column is always left blank).
+        """
+        resolved_out: Optional[Path] = None
+        if out_path is not None:
+            resolved_out = out_path.resolve()
+            if not dry_run and not allow_inside_root:
+                try:
+                    resolved_out.relative_to(self.root)
+                    raise RecmanError(
+                        f"为避免污染受管目录，默认禁止将基线草稿 CSV 写入 --root 内: {resolved_out}。"
+                        f"请指定外部路径，或确有必要时附加 --allow-inside-root",
+                        code="EXPORT_INSIDE_ROOT",
+                        exit_code=1,
+                        details={"out_path": str(resolved_out), "root": str(self.root)},
+                    )
+                except ValueError:
+                    pass
+
+        disk_cache = self._walk_disk_files(extra_ignores=extra_ignores)
+        files_on_disk, warnings = disk_cache
+
+        records: Dict[str, Dict[str, Any]] = {}
+        if self.exists():
+            try:
+                records = self.load_registry().get("records", {})
+            except RecmanError:
+                records = {}
+
+        scan_res = self.scan_filesystem(
+            extra_ignores=extra_ignores,
+            _records_override=records,
+            _disk_cache=disk_cache,
+        )
+        # Collect files explicitly referenced by AGENTS.md / 项目说明.md to prioritize canonical duplicate copies
+        doc_audit = self._audit_doc_references(
+            files_on_disk=files_on_disk,
+            records=records,
+            scan_res=scan_res,
+            explicit_docs=None,
+            include_unlisted=False,
+        )
+        doc_referenced_set = set(doc_audit["referenced_disk_files"])
+
+        active_registered_paths: Set[str] = set()
+        active_hash_to_reg_path: Dict[str, str] = {}
+        for rec in records.values():
+            if rec.get("status", "active") == "active":
+                rp = rec["rel_path"]
+                active_registered_paths.add(nfc_norm(rp))
+                if rec.get("size_bytes", 0) > 0 and rec["sha256"] not in active_hash_to_reg_path:
+                    active_hash_to_reg_path[rec["sha256"]] = rp
+
+        excluded_docs: List[str] = []
+        already_registered_skipped: List[str] = []
+        candidates: List[Dict[str, Any]] = []
+
+        for rp, info in sorted(files_on_disk.items()):
+            if nfc_norm(rp) in active_registered_paths:
+                already_registered_skipped.append(rp)
+                continue
+            if not include_docs and is_default_guide_doc(rp):
+                excluded_docs.append(rp)
+                continue
+            candidates.append(info)
+
+        # Group non-empty candidate files by SHA-256 for deterministic duplicate folding
+        hash_groups: Dict[str, List[Dict[str, Any]]] = {}
+        for info in candidates:
+            if info["size_bytes"] > 0:
+                hash_groups.setdefault(info["sha256"], []).append(info)
+
+        def _dup_rank_key(info: Dict[str, Any]) -> Tuple[int, int, int, str]:
+            rp = info["rel_path"]
+            return (
+                0 if rp in doc_referenced_set else 1,
+                1 if _is_backup_or_copy_path(rp) else 0,
+                rp.count("/"),
+                rp,
+            )
+
+        duplicate_of_map: Dict[str, str] = {}
+        for digest, grp_infos in hash_groups.items():
+            if digest in active_hash_to_reg_path:
+                canonical = active_hash_to_reg_path[digest]
+                for info in grp_infos:
+                    duplicate_of_map[info["rel_path"]] = canonical
+            elif len(grp_infos) >= 2:
+                ranked = sorted(grp_infos, key=_dup_rank_key)
+                canonical = ranked[0]["rel_path"]
+                for info in ranked[1:]:
+                    duplicate_of_map[info["rel_path"]] = canonical
+
+        draft_rows: List[Dict[str, Any]] = []
+        register_count = 0
+        skip_dup_count = 0
+        needs_review_count = 0
+        filename_date_count = 0
+        mtime_date_count = 0
+
+        for info in candidates:
+            rp = info["rel_path"]
+            dup_of = duplicate_of_map.get(rp, "")
+            action = "skip_duplicate" if dup_of else "register"
+
+            fn_date = _extract_filename_date(rp)
+            if fn_date is not None:
+                rec_date = fn_date
+                date_source = "filename"
+                filename_date_count += 1
+                needs_review = info["size_bytes"] == 0
+            else:
+                rec_date = info["mtime_utc"][:10]
+                date_source = "mtime_inferred"
+                mtime_date_count += 1
+                needs_review = True
+
+            if action == "skip_duplicate":
+                skip_dup_count += 1
+                # Skipped duplicate rows do not block register-batch unless user changes draft_action to register
+                needs_review_flag = False
+            else:
+                register_count += 1
+                needs_review_flag = needs_review
+                if needs_review_flag:
+                    needs_review_count += 1
+
+            note_parts: List[str] = []
+            if dup_of:
+                note_parts.append(f"duplicate_of:{dup_of}")
+            if rp in doc_referenced_set:
+                note_parts.append("referenced_in_guide_doc")
+            if info["size_bytes"] == 0:
+                note_parts.append("empty_file_0B")
+
+            draft_rows.append(
+                {
+                    "draft_action": action,
+                    "needs_review": "true" if needs_review_flag else "false",
+                    "rel_path": rp,
+                    "title": _infer_title_from_path(rp),
+                    "record_date": rec_date,
+                    "date_source": date_source,
+                    "version": _extract_filename_version(rp),
+                    "category": _infer_category_from_path(rp),
+                    "supersedes": "",
+                    "cite_keys": "",
+                    "evidence_ids": "",
+                    "note": "; ".join(note_parts),
+                    "duplicate_of": dup_of,
+                    "sha256_12": info["sha256_12"],
+                    "size_bytes": info["size_bytes"],
+                }
+            )
+
+        written_path: Optional[str] = None
+        if resolved_out is not None and not dry_run:
+            cols = [
+                "draft_action",
+                "needs_review",
+                "rel_path",
+                "title",
+                "record_date",
+                "date_source",
+                "version",
+                "category",
+                "supersedes",
+                "cite_keys",
+                "evidence_ids",
+                "note",
+                "duplicate_of",
+                "sha256_12",
+                "size_bytes",
+            ]
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(cols)
+            for row in draft_rows:
+                w.writerow([sanitize_csv_cell(row[c], escape_formulas=True) for c in cols])
+            atomic_write_text(resolved_out, buf.getvalue(), encoding="utf-8")
+            written_path = str(resolved_out)
+
+        return {
+            "generated_at": utc_now_iso(),
+            "root": str(self.root),
+            "dry_run": dry_run or resolved_out is None,
+            "out_file": written_path,
+            "supersedes_guessed": False,
+            "honesty_boundary": (
+                "baseline-draft 仅基于当前磁盘快照生成可预览的起始基线，无法还原历史上已覆盖的文件旧版或 Git 历史，"
+                "也不会默认猜测 supersedes 替代链；标记为 needs_review=true 的行需人工/AI 核对日期与标题后再提交。"
+            ),
+            "summary": {
+                "total_disk_files": len(files_on_disk),
+                "already_registered_skipped": len(already_registered_skipped),
+                "excluded_docs": len(excluded_docs),
+                "draft_rows_total": len(draft_rows),
+                "to_register": register_count,
+                "skip_duplicate": skip_dup_count,
+                "needs_review": needs_review_count,
+                "date_from_filename": filename_date_count,
+                "date_from_mtime_inferred": mtime_date_count,
+            },
+            "excluded_docs": excluded_docs,
+            "already_registered_skipped": already_registered_skipped,
+            "rows": draft_rows,
             "warnings": warnings,
         }
 
@@ -1906,9 +3098,18 @@ class RecordLedger:
         return rec
 
     def register_batch_csv(
-        self, csv_path: Path, allow_duplicate: bool = False, dry_run: bool = False
+        self,
+        csv_path: Path,
+        allow_duplicate: bool = False,
+        dry_run: bool = False,
+        accept_reviewed: bool = False,
     ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], bool]:
-        """Atomically register multiple records from a CSV file (with --dry-run preflight)."""
+        """
+        Atomically register multiple records from a CSV file (with --dry-run preflight).
+        Backward-compatible with plain CSVs; also supports `baseline-draft` columns:
+          - `draft_action`: `register` (or empty) registers; `skip_duplicate`/`skip`/`ignore` skips.
+          - `needs_review`: truthy rows fail closed with `DRAFT_NEEDS_REVIEW` unless cleared or `--accept-reviewed`.
+        """
         if not csv_path.exists():
             raise RecmanError(
                 f"批量登记表不存在: {csv_path}",
@@ -1953,11 +3154,78 @@ class RecordLedger:
                 raise RecmanError("批量登记表为空，无待登记行", code="VALIDATION_ERROR", exit_code=1)
 
             errors: List[Dict[str, Any]] = []
+            unreviewed_rows: List[Dict[str, Any]] = []
+            skipped_rows: List[Dict[str, Any]] = []
             created: List[Dict[str, Any]] = []
             changes: Dict[str, Dict[str, Any]] = {}
             now = utc_now_iso()
 
             for row_idx, row in indexed_rows:
+                action_raw = (row.get("draft_action") or "").strip().lower()
+                if action_raw in ("skip_duplicate", "skip", "ignore"):
+                    skipped_rows.append(
+                        {
+                            "row": row_idx,
+                            "rel_path": (row.get("rel_path") or "").strip(),
+                            "draft_action": action_raw,
+                            "duplicate_of": (row.get("duplicate_of") or "").strip(),
+                        }
+                    )
+                    continue
+                if action_raw not in ("", "register"):
+                    errors.append(
+                        {
+                            "row": row_idx,
+                            "code": "INVALID_DRAFT_ACTION",
+                            "message": f"未知的 draft_action 值: '{action_raw}'（仅支持 register / skip_duplicate / skip / ignore）",
+                        }
+                    )
+                    continue
+
+                if _parse_bool_cell(row.get("needs_review")) and not accept_reviewed:
+                    unreviewed_rows.append(
+                        {
+                            "row": row_idx,
+                            "rel_path": (row.get("rel_path") or "").strip(),
+                            "date_source": (row.get("date_source") or "").strip(),
+                            "record_date": (row.get("record_date") or "").strip(),
+                        }
+                    )
+
+            if unreviewed_rows:
+                preview_lines = "\n  - ".join(
+                    f"第 {u['row']} 行: {u['rel_path']} (record_date={u['record_date']}, date_source={u['date_source'] or 'unknown'})"
+                    for u in unreviewed_rows[:15]
+                )
+                extra_msg = (
+                    f"\n  ... 其余 {len(unreviewed_rows) - 15} 行"
+                    if len(unreviewed_rows) > 15
+                    else ""
+                )
+                raise RecmanError(
+                    f"批量登记已拦截：草稿中仍有 {len(unreviewed_rows)} 行标记为 needs_review=true（原子回滚，未写入任何记录）：\n  - "
+                    f"{preview_lines}{extra_msg}",
+                    code="DRAFT_NEEDS_REVIEW",
+                    exit_code=1,
+                    recommended_action="请先核对这些行的 title/record_date/version 并改为 needs_review=false，或确认已审核后附加 --accept-reviewed",
+                    details={"unreviewed_count": len(unreviewed_rows), "unreviewed_rows": unreviewed_rows},
+                )
+
+            if not any(
+                (row.get("draft_action") or "").strip().lower() in ("", "register")
+                for _, row in indexed_rows
+            ) and not errors:
+                raise RecmanError(
+                    "批量登记表中所有行均被标记为跳过（skip_duplicate/skip/ignore），无待登记记录",
+                    code="VALIDATION_ERROR",
+                    exit_code=1,
+                    details={"skipped_count": len(skipped_rows)},
+                )
+
+            for row_idx, row in indexed_rows:
+                action_raw = (row.get("draft_action") or "").strip().lower()
+                if action_raw in ("skip_duplicate", "skip", "ignore") or action_raw not in ("", "register"):
+                    continue
                 try:
                     rel_raw = (row.get("rel_path") or "").strip()
                     title = validate_non_empty(row.get("title") or "", "title")
@@ -2055,6 +3323,7 @@ class RecordLedger:
                     details={"errors": errors},
                 )
 
+            self._last_batch_skipped = skipped_rows
             if dry_run:
                 return created, None, False
 
@@ -2778,6 +4047,10 @@ class RecordLedger:
         utf8_bom: bool = False,
         escape_csv_formulas: bool = True,
         allow_inside_root: bool = False,
+        manuscript_scope: Optional[str] = None,
+        evidence_only: bool = False,
+        evidence_filter: Optional[Sequence[str]] = None,
+        from_ledger: Optional[Path] = None,
     ) -> Dict[str, str]:
         fmt_list = [f.strip().lower() for f in formats if f and f.strip()]
         if not fmt_list:
@@ -2809,10 +4082,15 @@ class RecordLedger:
             except ValueError:
                 pass
 
+        ledger_spec = _parse_paperrigor_ledger(from_ledger) if from_ledger is not None else None
+
         reg = self.load_registry()
         events = self.load_history()
         scan_res = self.scan_filesystem()
         sup_map = build_superseded_by_map(reg["records"])
+        export_ts = utc_now_iso()
+        scope_label = (manuscript_scope or "").strip()
+        ev_filters = [f.strip() for f in (evidence_filter or []) if f and f.strip()]
 
         sync_map: Dict[str, str] = {}
         for item in scan_res["ok"]:
@@ -2829,6 +4107,7 @@ class RecordLedger:
         out_dir.mkdir(parents=True, exist_ok=True)
         encoding = "utf-8-sig" if utf8_bom else "utf-8"
         written: Dict[str, str] = {}
+        self._last_bridge_meta: Optional[Dict[str, Any]] = None
 
         records_sorted = [reg["records"][k] for k in sorted(reg["records"].keys())]
 
@@ -2882,7 +4161,69 @@ class RecordLedger:
             written["csv"] = str(p)
 
         if "bridge" in fmt_list:
+            # Resolve optional --from-ledger scope against current ledger records
+            ledger_allowed_pairs: Optional[Set[Tuple[str, str]]] = None
+            ledger_allowed_fids: Set[str] = set()
+            matched_ledger_refs: List[Dict[str, Any]] = []
+            unmatched_ledger_refs: List[Dict[str, Any]] = []
+            ignored_bib_refs: List[str] = []
+
+            if ledger_spec is not None:
+                ledger_allowed_pairs = set()
+                ignored_bib_refs = list(ledger_spec["ignored_bib_refs"])
+                evid_to_fids: Dict[str, List[str]] = {}
+                path_to_fids: Dict[str, List[str]] = {}
+                for rec in records_sorted:
+                    fid = rec["file_id"]
+                    path_to_fids.setdefault(nfc_norm(rec["rel_path"]), []).append(fid)
+                    for ev in rec.get("evidence_ids", []):
+                        evid_to_fids.setdefault(ev, []).append(fid)
+
+                for item in ledger_spec["recman_tokens"]:
+                    tok = item["token"]
+                    hit_fids: List[str] = []
+                    if tok in evid_to_fids:
+                        for fid in evid_to_fids[tok]:
+                            ledger_allowed_pairs.add((fid, tok))
+                            hit_fids.append(fid)
+                    if tok in reg["records"]:
+                        ledger_allowed_fids.add(tok)
+                        hit_fids.append(tok)
+                    if hit_fids:
+                        matched_ledger_refs.append(
+                            {"claim_id": item["claim_id"], "source_ref": item["raw"], "matched_file_ids": sorted(set(hit_fids))}
+                        )
+                    else:
+                        unmatched_ledger_refs.append({"claim_id": item["claim_id"], "source_ref": item["raw"]})
+
+                for item in ledger_spec["file_refs"]:
+                    rel_nfc = nfc_norm(item["rel_path"])
+                    fids = path_to_fids.get(rel_nfc, [])
+                    if fids:
+                        ledger_allowed_fids.update(fids)
+                        matched_ledger_refs.append(
+                            {"claim_id": item["claim_id"], "source_ref": item["raw"], "matched_file_ids": sorted(set(fids))}
+                        )
+                    else:
+                        unmatched_ledger_refs.append({"claim_id": item["claim_id"], "source_ref": item["raw"]})
+
+                for item in ledger_spec["bare_tokens"]:
+                    tok = item["token"]
+                    hit_fids = []
+                    if tok in evid_to_fids:
+                        for fid in evid_to_fids[tok]:
+                            ledger_allowed_pairs.add((fid, tok))
+                            hit_fids.append(fid)
+                    elif tok in reg["records"]:
+                        ledger_allowed_fids.add(tok)
+                        hit_fids.append(tok)
+                    if hit_fids:
+                        matched_ledger_refs.append(
+                            {"claim_id": item["claim_id"], "source_ref": item["raw"], "matched_file_ids": sorted(set(hit_fids))}
+                        )
+
             buf = io.StringIO()
+            # Columns 0..11 preserved verbatim from v1.0.0rc1; columns 12..16 added for PaperRigor alignment (v1.1)
             cols = [
                 "file_id",
                 "evidence_id",
@@ -2896,14 +4237,42 @@ class RecordLedger:
                 "record_status",
                 "sync_status",
                 "superseded_by",
+                "bridge_ref",
+                "file_ref",
+                "manuscript_scope",
+                "exported_at",
+                "sha256",
             ]
             w = csv.writer(buf)
             w.writerow(cols)
+
+            bridge_rows_exported = 0
+            active_bridge_rows = 0
+            drifted_active_rows = 0
+            superseded_active_rows = 0
+
             for rec in records_sorted:
                 fid = rec["file_id"]
                 ev_list = rec.get("evidence_ids") or [""]
-                sup_by_str = ";".join(sup_map.get(fid, []))
+                sup_by_list = sup_map.get(fid, [])
+                sup_by_str = ";".join(sup_by_list)
+                rec_status = rec.get("status", "active")
+                sync_st = sync_map.get(fid, "unknown")
+                full_sha = rec.get("sha256", "")
+                rel_p = rec.get("rel_path", "")
+
                 for evid in ev_list:
+                    if evidence_only and not evid:
+                        continue
+                    if ev_filters:
+                        if not evid or not any(evid == f or evid.startswith(f) for f in ev_filters):
+                            continue
+                    if ledger_allowed_pairs is not None:
+                        if fid not in ledger_allowed_fids and (fid, evid) not in ledger_allowed_pairs:
+                            continue
+
+                    bridge_ref = f"recman:{evid}" if evid else f"recman:{fid}"
+                    file_ref = f"file:{rel_p}"
                     row = [
                         fid,
                         evid,
@@ -2911,23 +4280,54 @@ class RecordLedger:
                         rec.get("title", ""),
                         rec.get("version", ""),
                         rec.get("record_date", ""),
-                        rec.get("rel_path", ""),
-                        rec.get("sha256", "")[:12],
+                        rel_p,
+                        full_sha[:12],
                         rec.get("supersedes") or "",
-                        rec.get("status", "active"),
-                        sync_map.get(fid, "unknown"),
+                        rec_status,
+                        sync_st,
                         sup_by_str,
+                        bridge_ref,
+                        file_ref,
+                        scope_label,
+                        export_ts,
+                        full_sha,
                     ]
                     w.writerow([sanitize_csv_cell(v, escape_csv_formulas) for v in row])
+                    bridge_rows_exported += 1
+                    if rec_status == "active":
+                        active_bridge_rows += 1
+                        if sync_st in ("modified_on_disk", "moved_on_disk", "missing_on_disk"):
+                            drifted_active_rows += 1
+                        if sup_by_list:
+                            superseded_active_rows += 1
+
             p = out_dir / "evidence_bridge.csv"
             atomic_write_text(p, buf.getvalue(), encoding=encoding)
             written["bridge"] = str(p)
+            self._last_bridge_meta = {
+                "bridge_schema_version": BRIDGE_SCHEMA_VERSION,
+                "manuscript_scope": scope_label or None,
+                "exported_at": export_ts,
+                "total_records_in_ledger": len(records_sorted),
+                "bridge_rows_exported": bridge_rows_exported,
+                "active_bridge_rows": active_bridge_rows,
+                "drifted_active_rows": drifted_active_rows,
+                "superseded_active_rows": superseded_active_rows,
+                "filters_applied": {
+                    "evidence_only": evidence_only,
+                    "evidence_filter": ev_filters,
+                    "from_ledger": ledger_spec["ledger_file"] if ledger_spec else None,
+                },
+                "matched_ledger_refs": matched_ledger_refs,
+                "unmatched_ledger_refs": unmatched_ledger_refs,
+                "ignored_bib_refs": ignored_bib_refs,
+            }
 
         if "md" in fmt_list:
             lines = [
                 f"# 科研记录与资料版本履历导出 ({sanitize_md_cell(reg.get('root_label', ''))})",
                 "",
-                f"- 导出时间 (UTC): `{utc_now_iso()}` | 工具版本: `recman v{__version__}`",
+                f"- 导出时间 (UTC): `{export_ts}` | 工具版本: `recman v{__version__}`",
                 f"- 已登记条目数: `{len(records_sorted)}`（当前磁盘同步正常: `{scan_res['summary']['ok']}`，内容变更待修订: `{scan_res['summary']['modified']}`，疑似移动: `{scan_res['summary']['moved']}`，缺失: `{scan_res['summary']['missing']}`，未登记新文件: `{scan_res['summary']['untracked']}`）",
                 f"- 重复内容组数 (非空文件): `{scan_res['summary']['duplicate_groups']}`",
                 "",
@@ -2999,14 +4399,17 @@ class RecordLedger:
             written["md"] = str(p)
 
         if "json" in fmt_list:
-            bundle = {
-                "exported_at": utc_now_iso(),
+            bundle: Dict[str, Any] = {
+                "exported_at": export_ts,
                 "tool_version": __version__,
                 "schema_version": SCHEMA_VERSION,
+                "bridge_schema_version": BRIDGE_SCHEMA_VERSION,
                 "registry": reg,
                 "scan_summary": scan_res["summary"],
                 "history": events,
             }
+            if self._last_bridge_meta is not None:
+                bundle["bridge_meta"] = self._last_bridge_meta
             p = out_dir / "bundle.json"
             atomic_write_text(p, json.dumps(bundle, ensure_ascii=False, indent=2) + "\n")
             written["json"] = str(p)
@@ -3044,6 +4447,27 @@ def build_parser() -> JsonAwareArgumentParser:
 
     sub.add_parser("schema", parents=[common], help="输出面向 Agent 的自描述命令/错误码/JSON 契约")
 
+    sp = sub.add_parser(
+        "checkup",
+        parents=[common],
+        help="一键日常只读体检：账本校验 + SHA-256 漂移/重复扫描 + AGENTS.md/项目说明.md 显式引用核对（免建账本也可运行）",
+    )
+    sp.add_argument("--docs", action="append", default=[], help="显式指定待核对说明文档（可重复；省略则自动发现 AGENTS.md/项目说明.md）")
+    sp.add_argument("--no-docs", action="store_true", help="跳过说明文档引用核对，仅执行账本校验与磁盘扫描")
+    sp.add_argument("--ignore", action="append", default=[], help="附加忽略通配符（可重复）")
+    sp.add_argument("--include-unlisted", action="store_true", help="额外列出未被说明文档显式提及的磁盘文件（默认关闭以避免噪音）")
+
+    sp = sub.add_parser(
+        "baseline-draft",
+        parents=[common],
+        help="为老项目生成可预览的起始基线补录草稿 CSV（折叠重复项并标注日期来源，绝不默认猜测 supersedes 替代链）",
+    )
+    sp.add_argument("--out", default=None, help="草稿 CSV 输出路径（建议放在 --root 之外；省略则仅预览）")
+    sp.add_argument("--ignore", action="append", default=[], help="附加忽略通配符（可重复）")
+    sp.add_argument("--include-docs", action="store_true", help="将 AGENTS.md / 项目说明.md 也纳入草稿（默认排除）")
+    sp.add_argument("--allow-inside-root", action="store_true", help="允许将草稿 CSV 写入 --root 内（默认禁止）")
+    sp.add_argument("--dry-run", action="store_true", help="仅预览草稿行与统计，不写入任何文件")
+
     sp = sub.add_parser("init", parents=[common], help="初始化登记账本")
     sp.add_argument("--label", default=None, help="项目/资料集显示名称")
     sp.add_argument("--idempotent", action="store_true", help="若账本已存在且健康，返回 ok=true, changed=false")
@@ -3069,9 +4493,10 @@ def build_parser() -> JsonAwareArgumentParser:
     sp.add_argument("--allow-duplicate", action="store_true", help="允许登记与已有条目内容指纹相同的副本")
     sp.add_argument("--idempotent", action="store_true", help="若同路径已登记且内容与参数一致，返回 ok=true, changed=false")
 
-    sp = sub.add_parser("register-batch", parents=[common], help="从 CSV 模板原子批量登记")
+    sp = sub.add_parser("register-batch", parents=[common], help="从 CSV 模板或 baseline-draft 草稿原子批量登记")
     sp.add_argument("csv_file", help="CSV 路径（需含 rel_path,title,record_date,version 列）")
     sp.add_argument("--allow-duplicate", action="store_true", help="允许内容指纹重复")
+    sp.add_argument("--accept-reviewed", action="store_true", help="确认草稿中 needs_review=true 的行已完成人工/AI审核并允许提交")
     sp.add_argument("--dry-run", action="store_true", help="仅预演校验全部行，不写入账本")
 
     sp = sub.add_parser("show", parents=[common], help="查看单条记录的完整详情、实时同步状态、修订时间线与替代谱系")
@@ -3150,9 +4575,13 @@ def build_parser() -> JsonAwareArgumentParser:
     sp.add_argument("--steps", type=int, default=1)
     sp.add_argument("--dry-run", action="store_true", help="仅预览重做影响，不实际写入")
 
-    sp = sub.add_parser("export", parents=[common], help="导出清单CSV、证据链桥接表CSV、Markdown履历与JSON备份包")
+    sp = sub.add_parser("export", parents=[common], help="导出清单CSV、PaperRigor对齐证据桥接表CSV、Markdown履历与JSON备份包")
     sp.add_argument("--out-dir", required=True, help="导出目录（建议放在受管目录之外）")
     sp.add_argument("--formats", default="all", help="逗号分隔: csv,bridge,md,json 或 all")
+    sp.add_argument("--manuscript-scope", default=None, help="可选：标注本次桥接导出所属稿件/论文作用域（如 paper-1）")
+    sp.add_argument("--evidence-only", action="store_true", help="桥接表仅导出挂接了 evidence_id 的条目")
+    sp.add_argument("--evidence-filter", action="append", default=[], help="仅导出 evidence_id 匹配指定ID或前缀的桥接行（可重复）")
+    sp.add_argument("--from-ledger", default=None, help="按 PaperRigor 的 evidence_ledger.csv (source_ref) 自动反筛当前稿件关联的桥接行")
     sp.add_argument("--utf8-bom", action="store_true", help="CSV使用UTF-8-BOM以便Excel直接打开")
     sp.add_argument("--no-csv-escape", action="store_true", help="关闭CSV公式前缀转义")
     sp.add_argument("--allow-inside-root", action="store_true", help="允许导出到受管目录内（默认禁止）")
@@ -3221,7 +4650,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if wants_json:
                 emit_json_success("schema", spec, changed=False)
             else:
-                print(f"recman v{__version__} (api_version={API_VERSION}, schema_version={SCHEMA_VERSION})")
+                print(
+                    f"recman v{__version__} (api_version={API_VERSION}, "
+                    f"schema_version={SCHEMA_VERSION}, bridge_schema_version={BRIDGE_SCHEMA_VERSION})"
+                )
                 print("Commands:", ", ".join(spec["commands"].keys()))
                 print("Tip: run `recman schema --json` for full machine-readable contract.")
             return 0
@@ -3229,7 +4661,90 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         root_path, state_dir = discover_root_and_state(args.root, args.state_dir, args.cmd)
         ledger = RecordLedger(root_path, state_dir=state_dir, lock_timeout=args.lock_timeout)
 
-        if args.cmd == "init":
+        if args.cmd == "checkup":
+            res = ledger.checkup(
+                docs=args.docs if args.docs else None,
+                check_docs=not args.no_docs,
+                extra_ignores=args.ignore,
+                include_unlisted=args.include_unlisted,
+            )
+            if wants_json:
+                emit_json_success("checkup", res, changed=False)
+            else:
+                s = res["scan_summary"]
+                da = res["doc_audit"]
+                ds = da["summary"]
+                ledger_tag = "已建账本" if res["ledger_initialized"] else "零账本只读模式"
+                print(
+                    f"[CHECKUP:{res['overall_status'].upper()}] 根目录: {res['root']} | {ledger_tag} | "
+                    f"问题总数: {res['issue_count']}"
+                )
+                if not res["ledger_integrity"].get("ok", True):
+                    print(f"  [账本异常] {res['ledger_integrity'].get('message')}")
+                print(
+                    f"  [磁盘] 文件: {s['ok'] + s['modified'] + s['moved'] + s['untracked'] + s['moved_candidates']} | "
+                    f"变更: {s['modified']} | 疑似移动: {s['moved']} | 缺失: {s['missing']} | 重复组: {s['duplicate_groups']}"
+                )
+                print(
+                    f"  [文档] 已检: {ds['docs_scanned']} 份 | 显式引用: {ds['explicit_references_checked']} | "
+                    f"断链: {ds['broken_doc_references']} | 变更: {ds['modified_doc_references']} | "
+                    f"旧版引用: {ds['superseded_doc_references']} | 重复引用: {ds['duplicate_doc_references']}"
+                )
+                for br in da["broken_doc_references"]:
+                    hint = f" -> 疑似候选: {', '.join(br['moved_candidate_paths'])}" if br["moved_candidate_paths"] else ""
+                    print(f"    [文档断链] {br['doc_path']}:{br['line']} `{br['raw_ref']}`{hint}")
+                for mr in da["modified_doc_references"]:
+                    print(
+                        f"    [文档引用已改] {mr['doc_path']}:{mr['line']} `{mr['resolved_path']}` "
+                        f"({mr['file_id']} {mr['recorded_sha256_12']} -> {mr['disk_sha256_12']})"
+                    )
+                for sr in da["superseded_doc_references"]:
+                    repl = f" -> 新版: {', '.join(sr['replacement_paths'])}" if sr["replacement_paths"] else ""
+                    print(
+                        f"    [文档引旧版] {sr['doc_path']}:{sr['line']} `{sr['resolved_path']}` "
+                        f"({sr['file_id']} {sr['record_status']}{repl})"
+                    )
+                for dr in da["duplicate_doc_references"]:
+                    print(
+                        f"    [文档引重复] {dr['doc_path']}:{dr['line']} `{dr['resolved_path']}` "
+                        f"({dr['sha256_12']}) 副本: {', '.join(dr['duplicate_paths'])}"
+                    )
+                for act in res["recommended_actions"]:
+                    cmd_part = f" | 建议命令: {act['suggested_command']}" if act.get("suggested_command") else ""
+                    print(f"  [建议:{act['priority']}] {act['message']}{cmd_part}")
+                if args.include_unlisted and da["unlisted_files"]:
+                    print(f"  [未提及文件 ({len(da['unlisted_files'])})]: {', '.join(da['unlisted_files'][:20])}")
+
+        elif args.cmd == "baseline-draft":
+            res = ledger.baseline_draft(
+                out_path=Path(args.out) if args.out else None,
+                extra_ignores=args.ignore,
+                include_docs=args.include_docs,
+                allow_inside_root=args.allow_inside_root,
+                dry_run=args.dry_run,
+            )
+            if wants_json:
+                emit_json_success("baseline-draft", res, changed=False)
+            else:
+                s = res["summary"]
+                mode_tag = "DRY-RUN 预览" if res["dry_run"] else f"已写入 {res['out_file']}"
+                print(
+                    f"[BASELINE-DRAFT] {mode_tag} | 磁盘文件: {s['total_disk_files']} | "
+                    f"待登记: {s['to_register']} | 折叠重复: {s['skip_duplicate']} | "
+                    f"待核对(needs_review): {s['needs_review']} | 排除说明文档: {s['excluded_docs']}"
+                )
+                for row in res["rows"][:25]:
+                    flag = " [需核对]" if row["needs_review"] == "true" else ""
+                    dup_s = f" (duplicate_of={row['duplicate_of']})" if row["duplicate_of"] else ""
+                    print(
+                        f"  [{row['draft_action']}] {row['rel_path']} | date={row['record_date']}({row['date_source']}) "
+                        f"| ver={row['version']} | cat={row['category']}{flag}{dup_s}"
+                    )
+                if len(res["rows"]) > 25:
+                    print(f"  ... 其余 {len(res['rows']) - 25} 行（使用 --out 导出或 --json 查看完整预览）")
+                print(f"[说明] {res['honesty_boundary']}")
+
+        elif args.cmd == "init":
             reg, changed = ledger.init(label=args.label, idempotent=args.idempotent)
             out = {
                 "status": "initialized" if changed else "already_initialized",
@@ -3325,14 +4840,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         elif args.cmd == "register-batch":
             created, ev, changed = ledger.register_batch_csv(
-                Path(args.csv_file), allow_duplicate=args.allow_duplicate, dry_run=args.dry_run
+                Path(args.csv_file),
+                allow_duplicate=args.allow_duplicate,
+                dry_run=args.dry_run,
+                accept_reviewed=args.accept_reviewed,
             )
+            skipped = getattr(ledger, "_last_batch_skipped", [])
             out = {
                 "dry_run": args.dry_run,
                 "tx_id": ev["tx_id"] if ev else None,
                 "count": len(created),
+                "skipped_count": len(skipped),
                 "file_ids": [r["file_id"] for r in created],
             }
+            if skipped:
+                out["skipped_rows"] = skipped
             if wants_json:
                 emit_json_success("register-batch", out, changed=changed)
             else:
@@ -3547,11 +5069,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 utf8_bom=args.utf8_bom,
                 escape_csv_formulas=not args.no_csv_escape,
                 allow_inside_root=args.allow_inside_root,
+                manuscript_scope=args.manuscript_scope,
+                evidence_only=args.evidence_only,
+                evidence_filter=args.evidence_filter,
+                from_ledger=Path(args.from_ledger) if args.from_ledger else None,
             )
+            bridge_meta = getattr(ledger, "_last_bridge_meta", None)
+            export_out: Dict[str, Any] = {"files": written}
+            if bridge_meta is not None:
+                export_out["bridge_meta"] = bridge_meta
             if wants_json:
-                emit_json_success("export", {"files": written}, changed=False)
+                emit_json_success("export", export_out, changed=False)
             else:
                 print_kv_human(written)
+                if bridge_meta is not None:
+                    scope_s = bridge_meta["manuscript_scope"] or "(unscoped)"
+                    print(
+                        f"bridge_meta: schema=v{bridge_meta['bridge_schema_version']} | scope={scope_s} | "
+                        f"rows={bridge_meta['bridge_rows_exported']} | drifted={bridge_meta['drifted_active_rows']} | "
+                        f"superseded_active={bridge_meta['superseded_active_rows']} | "
+                        f"unmatched_ledger_refs={len(bridge_meta['unmatched_ledger_refs'])}"
+                    )
 
         elif args.cmd == "restore-backup":
             res, changed = ledger.restore_backup(

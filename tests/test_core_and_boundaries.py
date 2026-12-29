@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Core functional, boundary, security, undo/redo, and legacy-compatibility tests
-for recman v1.0.0rc1. Uses ONLY newly created fictional synthetic files in
+for recman v1.0.0rc2. Uses ONLY newly created fictional synthetic files in
 isolated temporary directories.
 """
 
