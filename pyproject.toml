@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recman"
-version = "1.0.0rc2"
-description = "Lightweight, zero-dependency, 100% offline research record & material version ledger CLI (human & Agent ready)"
+version = "1.0.0rc4"
+description = "Lightweight, zero-dependency, 100% offline research work-log & material version ledger CLI (human, offline HTML view & Agent ready)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "PolyForm-Noncommercial-1.0.0"

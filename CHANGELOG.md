@@ -2,6 +2,50 @@
 
 All notable changes to `Kralie/recman` are documented here.
 
+## [1.0.0rc4] - 2026-12-30
+
+### Fixed (Release Blockers)
+- **Prevent silent inheritance of `official`/`milestone` stage and approved `evidence_ids` after editing a file**:
+  - When an already-approved `official` or `milestone` file is edited on disk and captured via `recman log --attach-changed`, `recman revise` (without explicit `--stage official|milestone`), or `recman relocate --accept-hash-change`, the new unverified revision automatically demotes to `stage=draft`, suspends active `evidence_ids` into `pending_evidence_ids`, and records/preserves the last verified state in `approved_snapshot`.
+  - Consequently, `export --formats bridge --official-only`, `--evidence-only`, and `--from-ledger` never silently bind an old approved evidence ID to an unverified new SHA-256 hash; suspended items are surfaced explicitly in `bridge_meta.pending_evidence_rows_held`, `bridge_meta.pending_evidence_reconfirmations`, `unmatched_ledger_refs` (`reason="pending_evidence_reconfirmation"`), `checkup.pending_evidence_reconfirmations`, `version_history.md`, and offline `workbench.html`.
+  - Keeps daily workflow low-friction: daily `log --attach-changed` succeeds immediately without blocking prompts, and once verified, one command (`recman promote <ID> --stage official|milestone`) restores both official stage and suspended `pending_evidence_ids` (or pass `--drop-pending-evidence` to discard them).
+  - Full atomic WAL coverage: `undo`, `redo`, `verify`, `rebuild --salvage`, and `restore-backup` cleanly restore pre-demotion `stage`, `evidence_ids`, `pending_evidence_ids`, and `approved_snapshot`.
+- **Distinguish historical at-log-time file state from current file state in work logs**:
+  - Every `LOG-XXXX` entry now captures immutable `file_snapshots` at creation time (`file_id`, `rel_path`, `title`, `rev_no`, `version`, `record_date`, `stage`, `sha256`, `sha256_12`, `action`, `evidence_ids`, `pending_evidence_ids`).
+  - `logs`, `lookup`, `digest`, `export --formats log` (`research_log.md`), and `view` (`workbench.html`) clearly display **at-log-time (`当时`)** vs. **current (`当前`)** state whenever a file is later revised, promoted, relocated, or archived, and expose structured `at_log_time`, `current`, `changed_since_log`, `changes_since_log`, and `snapshot_available` fields in JSON.
+  - `lookup --hash <prefix>` now matches both current and historical revision hashes as well as historical work-log snapshots.
+  - Legacy pre-rc4 logs lacking `file_snapshots` are explicitly labeled `snapshot_available=false` (`无历史快照·当前: ...`) instead of falsely presenting current state as historical.
+
+### Documentation & Tests
+- Added concise **Windows PowerShell** usage examples (`[Console]::OutputEncoding`, `$env:RECMAN_ROOT`, `$env:RECMAN_STATE_DIR`, backtick line continuation, `ConvertFrom-Json`, `Start-Process`) to `README.zh-CN.md`, `README.md`, and `SKILL.md`.
+- Added comprehensive regression suite `tests/test_v100rc4_evidence_integrity_and_history.py` covering both release blockers, multi-week synthetic workflows, legacy rc3 log backward compatibility, and WAL recovery.
+
+### Independent acceptance (2026-12-31)
+- Windows Python 3.12.14 (UTF-8 mode): 29/29 tests; offline CLI installation and synthetic evidence re-confirmation verified.
+- Microsoft Edge historical state rendering checked with a synthetic multi-week workflow.
+- Known limitation: historical digest headline counts filter by current file registration date; historical snapshot rows remain correct. Other operating systems were not independently retested for this candidate.
+
+## [1.0.0rc3] - 2026-12-29
+
+### Added
+- **Low-friction daily research work log (`recman log`, `recman logs`)**:
+  - Captures "what was done / why / changed files / next step" (`LOG-XXXX`) with optional positional shorthand (`recman log "what"`) and 4-prompt guided interactive mode (`recman log -i`).
+  - `--attach-changed` performs a strictly read-only SHA-256 scan: automatically records revisions for modified tracked files and registers newly created files as **`stage=draft`** (never silently marking drafts as official) in **one atomic WAL transaction** so `undo --steps 1` or `undo --to TX-XXXX --idempotent` reverts both the log entry and all auto-attached file entries together.
+  - Supports `--entry-key <key> --idempotent` for safe AI Agent retries, `--dry-run` preview, `--scope DIR ...` filtering, and joint search via `lookup` (`records` + `log_matches`) and `logs`.
+- **Explicit draft vs. official lifecycle (`recman promote` & `export --official-only`)**:
+  - Introduces `stage` (`draft` | `official` | `milestone`) on file records (legacy ledgers default non-mutatingly to `official` for 100% backward compatibility).
+  - `export --formats bridge --official-only` guarantees zero rough drafts leak into PaperRigor manuscripts while preserving the exact 17-column `evidence_bridge.csv` v1.1 schema; without `--official-only`, draft rows carrying `evidence_ids` emit `unpromoted_draft_evidence_warnings` in `bridge_meta`.
+- **Weekly lab-meeting digest (`recman digest`) & readable Markdown ledger (`export --formats log`)**:
+  - Generates an advisor-ready Markdown digest covering chronological progress & rationale, official/milestone outputs with SHA-256, open drafts, open next steps, and read-only health alerts; `export --formats log` produces `research_log.md`.
+- **100% offline single-file HTML Workbench (`recman view` & `export --formats html`)**:
+  - Generates a zero-server, zero-CDN, XSS-safe single-file `workbench.html` for non-CLI browsing: instant search across files & work logs, stage/status filtering, expandable revision timelines, checkup alerts, and one-click weekly lab-meeting summary copy.
+- **Scoped legacy onboarding & native format metadata extraction (`recman baseline-draft`)**:
+  - Adds `--scope DIR ...` for explicitly authorized indexing, `--md-out <file>` for a human-readable Markdown review checklist, `stage` inference (`draft` for `drafts/`/`wip/`/`草稿` paths), and strictly read-only metadata extraction from Markdown/YAML frontmatter, OpenXML Office (`.docx`/`.xlsx`/`.pptx`, capped at 256 KiB), BibTeX (`.bib`), and Jupyter (`.ipynb`) using Python stdlib only (`date_source=doc_metadata`).
+- **Full WAL & backup recovery for work logs**:
+  - `undo`, `redo`, `verify`, `rebuild --salvage`, and `restore-backup` now cover both `records` and `entries` (`LOG-XXXX`) atomically while remaining backward-compatible with `v1.0.0rc1`/`v1.0.0rc2` ledgers and bundles.
+- **Empirical graduate-student benchmark & test suite**:
+  - Adds `tests/test_v100rc3_grad_workflow_and_ui.py` and `examples/grad_student_multiweek_benchmark.py` benchmarking `v1.0.0rc3` vs `v1.0.0rc2` on a fictional multi-week grad-student project (Word/Excel/Markdown/BibTeX/ipynb/figures/`AGENTS.md`).
+
 ## [1.0.0rc2] - 2026-12-27
 
 ### Added
