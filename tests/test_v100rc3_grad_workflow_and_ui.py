@@ -632,14 +632,14 @@ class TestV100RC3GradWorkflowAndUI(unittest.TestCase):
         self.assertEqual(rc_v2, 0, msg=err_v2)
 
     def test_all_subcommand_help_and_digest_md_out_alias(self) -> None:
-        """Every CLI --help (root + all 30 subcommands) exits 0 and digest accepts --md-out."""
+        """Every CLI --help (root + all 31 subcommands) exits 0 and digest accepts --md-out."""
         proc_root = subprocess.run([sys.executable, str(RECMAN_PY), "--help"], capture_output=True, text=True)
         self.assertEqual(proc_root.returncode, 0, msg=proc_root.stderr)
 
         rc_s, s_res, _, err_s = run_recman(["schema"], root=self.root, state_dir=self.state)
         self.assertEqual(rc_s, 0, msg=err_s)
         cmds = sorted(s_res["data"]["commands"].keys())
-        self.assertEqual(len(cmds), 30)
+        self.assertEqual(len(cmds), 31)
         for cmd in cmds:
             proc_c = subprocess.run([sys.executable, str(RECMAN_PY), cmd, "--help"], capture_output=True, text=True)
             self.assertEqual(proc_c.returncode, 0, msg=f"{cmd} --help failed: {proc_c.stderr}")

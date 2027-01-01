@@ -1,173 +1,174 @@
-# recman（中文说明）
+# recman（`v1.0.0rc5`）
 
-> **当前预览版：v1.0.0-rc.4** · [版本更新与下载](https://github.com/Kralie/recman/releases/tag/v1.0.0-rc.4) · [English](README.md)
->
-> 此版修复两个证据完整性问题：修改已核定文件后自动暂回草稿，确认后才重新绑定证据；工作日志保存记录时的文件状态。独立 Windows 验收 29/29 项通过（测试进程采用 UTF-8 模式），离线安装、合成证据工作流、Edge 历史视图检查通过。其他系统未独立实测复验。历史摘要顶部计数目前仍按当前文件登记日期筛选；回顾旧时间段时请参考正文的历史快照。
+**轻量、零依赖、100% 离线的本地项目记录与文件版本管理工具——原文件不搬家，历史可追溯，人机都能用。**
 
-**轻量、100% 离线、零第三方依赖的科研工作日志与资料版本附着层——顺着研究生和 AI Agent 的现有工作流自然工作。**
+[English README (README.md)](README.md) · [Agent 技能说明 (SKILL.md)](SKILL.md) · [更新日志 (CHANGELOG.md)](CHANGELOG.md)
 
-不管你平时是用文件夹 + Word/Excel/PPT/图片、Zotero/BibTeX、Markdown/Jupyter，还是用 AI Agent 托管项目目录、`AGENTS.md` 与 `项目说明.md`，`recman` **都不强迫你改目录结构、迁移笔记或每天手工登记所有文件**。它在原件之外附着一层严格只读的 SHA-256 索引、低摩擦工作日志（做了什么 / 为什么 / 改了哪些文件 / 下一步）、按周组会摘要、离线单文件交互视图以及 PaperRigor 证据桥接表。
+`recman` 是一款静默附着在你现有文件夹旁的本地记录与版本台账工具，面向**软件开发、写作、学习、设计、个人项目**（以及可选的**科研资料管理**），在不要求你迁移文件、不绑定云端软件的前提下，解决四个日常痛点：
 
-> **核心承诺：** `recman` 对受管研究目录（`--root`）**严格只读**——绝不移动、改名、覆盖、编辑或上传你的原件。
+1. **“哪个才是最终定稿？”** —— 基于 SHA-256 内容指纹区分 `draft`（草稿）、`official`（正式版）与 `milestone`（里程碑）。定稿文件一旦被继续修改，绝不静默沿用旧定稿状态或旧引用标识，而是自动回退为草稿，等你复核后用一条 `promote` 显式确认。
+2. **“上周二改了什么、当时为什么这么定？”** —— 一条 `recman log "做了什么" --why "为什么" --attach-changed` 记录进度并锁定关联文件当时的不可变快照。日后回查某一天或某一周的摘要，始终清楚区分**当时版本与当前状态**，不会被后续修改覆盖历史。
+3. **“不想把文件搬进 Notion 或 RecallLeaf，也不想给 Word/PPT/设计稿折腾复杂 Git。”** —— 原目录**严格只读**、原文件不重命名不搬家；把台账放到项目目录外即可保持原目录**零隐藏文件**，支持任意常见本地文件（`.md`、`.docx`、`.xlsx`、`.pptx`、`.pdf`、`.fig`、`.psd`、`.py`、`.ts`、`.png` 等）。
+4. **“我自己和 AI Agent 都在改这个项目目录。”** —— 无需部署 MCP 服务。人类可直接看离线 HTML 看板或敲几条极简命令；AI Agent 通过同一套 CLI + `--json` 完成幂等记录、原子回滚，并自动体检 `AGENTS.md`、`CLAUDE.md`、`项目说明.md` 中失效或过期的文件链接。
 
----
-
-## 面向 3 类真实使用场景
-
-| 使用者类型 | 常见痛点 | `recman v1.0.0rc4` 怎么解决 |
-|---|---|---|
-| **不想改习惯的普通研究生**（Word/Excel/PPT、图、文件夹） | `终版_final_v2.xlsx` 混乱、三周后忘了当时为什么改参数、回查旧日志分不清当时版本、组会前临时翻文件夹 | 一句话 `recman log "做了什么" --why "为什么" --next "下一步" --attach-changed`（或 4 步问答 `recman log -i`）；日志锁定“当时版本”并与“当前状态”区分展示；`recman digest` 一键出周报；`recman view` 双击浏览器离线查 |
-| **已有凌乱老项目的研究者** | 文件太多没法手动补录；怕工具改乱目录或把草稿当成正式成果 | `recman baseline-draft --scope <授权目录> --out ... --md-out ...` 只读提取 `.md`/`.docx`/`.xlsx`/`.pptx`/`.bib`/`.ipynb` 原生元数据，折叠完全重复副本，自动区隔 `draft` 与 `official`，绝不乱猜 `supersedes` |
-| **AI 托管科研工作流用户**（`AGENTS.md` / `项目说明.md`） | 说明文档与磁盘文件脱节；Agent 重试导致重复写日志；修改正式图表后旧证据静默指向未经核定的新哈希 | 免建账本 `recman checkup --json`、幂等 `--entry-key` 日志、正式版修改自动降回 `draft` 并暂挂旧证据（核验后一条 `promote` 恢复）、单事务 WAL `undo`/`redo`、`export --official-only --evidence-only --from-ledger` 精准交接 PaperRigor |
+> **产品定位**：`recman` 是现有工作流的**低摩擦本地记录与版本层**，不是另一个臃肿的云端协作知识库（Notion），也不是导入式闪卡/PDF 学习软件（RecallLeaf）。继续用你顺手的编辑器、文件夹和 Git 即可。
 
 ---
 
-## 核心能力与边界
+## 适用场景
 
-- **低摩擦科研工作日志与历史快照（`recman log` / `recman logs`）**：
-  - 记录 **做了什么（`--what`）**、**为什么这么做（`--why`）**、**下一步（`--next`）**；终端普通用户可用 `recman log -i` 走 4 步中文问答。
-  - 附加 `--attach-changed` 时，只读扫描目录 SHA-256：已登记且修改的文件自动记录新修订版本，新出现的文件自动登记为 **`stage=draft`（草稿态）**，绝不静默当成正式成果。
-  - 每条 `LOG-XXXX` 创建时锁定不可变文件快照（`file_snapshots`）：日后文件继续修订、晋升定稿或改名移动后，在 `logs`、`lookup`、`digest`、`research_log.md` 和离线 `workbench.html` 回查当天日志，始终清楚区分 **当时版本（哈希/版本/阶段）** 与 **当前状态**，并可直接用旧哈希 `recman lookup --hash <旧哈希>` 反查。
-  - 日志与附着的文件变更打包在**同一个 WAL 原子事务**里，误操作后 `recman undo --steps 1` 即可整步撤销。
-- **草稿/正式版保护与旧证据防静默继承（`recman promote`）**：
-  - 明确区分进行中草稿（`draft`）、正式记录（`official`）与论文/答辩里程碑（`milestone`）。
-  - **已定稿文件防静默漂移**：当一个已定稿（`official`/`milestone`）且挂接了论文证据 ID 的文件被普通修改后，执行 `log --attach-changed`（或未显式指定 `--stage official|milestone` 的 `revise`、`relocate --accept-hash-change`）**无需中断日常记录**，但新修订会自动降回 `draft`，原有 `evidence_ids` 自动暂挂到 `pending_evidence_ids`，同时保留上次已核定版本指纹（`approved_snapshot`）。因此 `export --formats bridge --official-only`、`--evidence-only` 与 `--from-ledger` **绝不会把未经核定的新哈希静默导出为已核定证据**。
-  - **一步复核定稿**：人工/Agent 核验新版本无误后，执行一条 `recman promote <ID> --stage official`（或 `milestone`）即可一步定稿并恢复暂挂的旧证据 ID；若旧证据不再适用，可加 `--drop-pending-evidence` 清空。
-- **按周组会摘要（`recman digest`）与人类可读日志台账（`export --formats log`）**：
-  - 一键生成可直接发给导师或粘贴进组会文档的 Markdown 摘要（进展与决策原因、正式产出 SHA-256 表、进行中草稿与待复核证据提示、待办下一步、目录健康提示），无需 CLI 也能随时阅读和长期归档。
-- **100% 离线单文件交互工作台（`recman view --out ...`）**：
-  - 生成单个零依赖、零联网、零后端服务的 HTML 文件，本地浏览器（Edge/Chrome/Firefox/Safari）双击打开即可全文搜索文件与工作日志（含历史旧哈希）、查看“当时 -> 当前”版本变化与待复核证据告警、按阶段筛选并一键复制周报。
-- **范围可控的老项目接入（`recman baseline-draft --scope ... --md-out ...`）**：
-  - 仅索引显式授权子目录（`--scope`），只读解析 Markdown/YAML frontmatter、Office（`.docx`/`.xlsx`/`.pptx`）、BibTeX（`.bib`）与 Jupyter（`.ipynb`）原生元数据，同时生成可审核 CSV 与可读 Markdown 预览清单。
-- **一键体检（`recman checkup`）与 PaperRigor 桥接表（`evidence_bridge.csv` v1.1）**：
-  - 不建账本即可检查 `AGENTS.md` / `项目说明.md` 显式文件引用断链、内容变更、旧版引用、重复副本以及待复核暂挂证据。
-  - 完整保留 17 列 `evidence_bridge.csv` v1.1（含 `bridge_ref`、`file_ref`、`manuscript_scope`、`exported_at` 与 64 位完整 `sha256`），支持 `--official-only`、`--evidence-only` 与 `--from-ledger`。
-- **诚实边界**：`recman` 是附着在现有目录上的轻量记录与版本索引层，不试图替代 Obsidian/Notion 做重型笔记软件，也不能替代 Git 或原文件备份（`bundle.json` 仅备份账本元数据、工作日志与指纹，不含原始文件二进制内容）。
+| 使用场景 | `recman` 解决什么问题 | 常用命令 |
+| :--- | :--- | :--- |
+| **软件开发与个人项目** | 记录架构决策、发版里程碑、非 Git 二进制资产（需求稿/架构图/PDF），以及与 AI 编程助手的 `CLAUDE.md` / `AGENTS.md` 交接 | `status`、`log --kind dev --attach-changed`、`promote`、`checkup` |
+| **写作与内容创作** | 区分草稿章与定稿章，记录每次结构调整的原因，按 SHA-256 精确追溯发给编辑/客户的交付版本 | `log --kind writing --attach-changed`、`promote`、`digest` |
+| **学习与课程整理** | 笔记、课件、作业和习题集留在原文件夹不搬家，零负担生成阶段复习摘要与离线搜索看板 | `baseline-draft --scope ...`、`log --kind study`、`view` |
+| **设计与视觉交付** | 管理 `.fig`/`.psd`/`.ai`/`.png`/`.svg`/`.pdf` 的版本演进与客户定稿标识（`--ref`），不再靠 `最终版_v3_真的最终版` | `log --kind design --attach-changed`、`promote`、`export --ref-only` |
+| **科研与实验（可选场景）** | 100% 保留 `v1.0.0rc1`–`v1.0.0rc4` 全部能力：实验/文献日志、17 列 `evidence_bridge.csv` v1.1 与可选 PaperRigor 桥接（`--from-ledger`） | `log --kind experiment`、`export --formats bridge --official-only` |
 
 ---
 
-## 安装方式
+## 核心特性
 
-仅需 **Python 3.9+**（纯标准库，零外部依赖）。
+- **零配置先看一眼（`recman status`）**：在任意文件夹执行 `recman status --root ./my_project`——**甚至无需先 `init`**——即可只读查看文件统计、类别分布、AI 指南文档（`AGENTS.md` / `CLAUDE.md` / `项目说明.md`）与字节级重复文件，零写入、零污染。
+- **原件严格只读，零隐藏文件**：永远不修改、不移动、不上传原文件；将 `--state-dir` 放在项目目录外部时，原目录不会出现任何隐藏目录。
+- **低摩擦日常工作日志（`recman log`）**：
+  - 支持极简位置参数（`recman log "完成首页文案初稿" --attach-changed`）、4 步问答引导（`recman log -i`）以及 12 种通用日志类型（`note`、`decision`、`dev`、`writing`、`design`、`study`、`meeting`、`review`、`release`、`experiment`、`reading`、`analysis`）。
+  - `--attach-changed` 只读扫描 SHA-256 变化，将新增文件安全记为**草稿（`draft`）**、将已纳管文件的修改记为新修订，全部写入**同一笔原子 WAL 事务**（`undo --steps 1` 一键完整撤销）。
+- **草稿 / 正式版防静默漂移（`promote`）**：
+  - 已定稿（`official` / `milestone`）文件被继续编辑后，新修订自动降回 `draft`，旧引用/证据编号自动暂挂至 `pending_evidence_ids`，最近一次已核定快照保留在 `approved_snapshot`。
+  - 人工核对完成后，一条 `recman promote <ID> --stage official` 即可重新定稿并恢复暂挂标识（或加 `--drop-pending-refs` / `--drop-pending-evidence` 主动放弃旧绑定）。
+- **历史当时状态与时间窗摘要严格准确（`logs` / `lookup` / `digest`）**：
+  - 每条 `LOG-XXXX` 均保存不可变 `file_snapshots`。回查任意一天或过去时间段（`recman digest --since ... --until ...`），日志与摘要统计均严格还原**窗口当时的版本与阶段**并对比当前状态（修复了 `v1.0.0rc4` 历史时间窗摘要汇总数按当前状态统计的已知局限）。
+  - 支持用当前或历史 SHA-256 前缀直接反查：`recman lookup --hash <旧哈希>`。
+- **100% 离线双语单文件 HTML 看板（`recman view`）**：
+  - 生成无需联网、无需本地服务器的单文件 `workbench.html`，内置 **中文 / English** 一键切换、浅色/深色模式、全文检索、修订时间线、体检预警与一键复制周期 Markdown 进度摘要。
+- **通用友好参数别名与完全向后兼容**：
+  - 新增日常通用别名：`--tag`（同 `--cite`）、`--ref`（同 `--evidence`）、`--scope-label`（同 `--manuscript-scope`）、`--ref-only`（同 `--evidence-only`）、`--ref-filter`（同 `--evidence-filter`）、`--drop-pending-refs`（同 `--drop-pending-evidence`）。
+  - 完全兼容 `v1.0.0rc1`–`v1.0.0rc4` 已生成的全部台账数据、JSON 输出字段与 CLI 参数。
+
+---
+
+## 安装（零第三方依赖，Python >= 3.9）
 
 ```bash
-# macOS / Linux：离线本地安装为命令行工具
+# 本地离线安装
 pip install --no-deps --no-build-isolation .
-recman --version
 
-# 单文件直接运行（免安装）
+# 或直接运行单文件脚本（免安装）
 python3 recman.py --version
 ```
 
-```powershell
-# Windows PowerShell：离线本地安装（推荐启用 UTF-8 控制台避免中文乱码）
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-py -3 -m pip install --no-deps --no-build-isolation .
-recman --version
-# 或免安装单文件运行：py -3 .\recman.py --version
-```
-
 ---
 
-## 3 分钟快速上手（macOS / Linux）
+## 3 分钟快速上手
+
+### macOS / Linux（bash / zsh）
 
 ```bash
-export RECMAN_ROOT=./my_research
-export RECMAN_STATE_DIR=./my_research_ledger   # 账本放目录外，研究目录零污染
+# 0. 先看一眼现有目录（不初始化、零写入）
+recman status --root ./my_project
 
-# 1. 初始化账本（也可免初始化直接跑 `recman checkup --root ./my_research`）
-recman init --label "硕士课题-实验记录" --idempotent
+# 1. 在项目目录外初始化台账（保持原目录零隐藏文件）
+export RECMAN_ROOT="./my_project"
+export RECMAN_STATE_DIR="./my_project_ledger"
+recman init --label "My-Project" --idempotent
 
-# 2. 记一条日常工作日志，只读自动附着变更与新建文件（新文件默认 draft 草稿态）
-recman log "完成批次2数据清洗并更新图1" \
-  --why "剔除饱和对照孔 (#4, #9) 后基线漂移消除" \
-  --next "周五组会向导师确认剔除阈值" \
-  --kind experiment --attach-changed
+# 2. 记录今天做了什么，并自动附着目录内变更/新建文件为草稿
+recman log "完成产品介绍页初稿与配图" \
+  --kind writing \
+  --why "精简首屏卖点为 3 条核心价值" \
+  --next "复核排版并导出终版 PDF" \
+  --tag "Q1发布" \
+  --attach-changed
 
-# 3. 核对无误后显式定稿并挂接论文证据 ID
-recman promote results/table1_summary.xlsx --stage official --ver v1.0
-recman link results/table1_summary.xlsx --evidence P1-EV-01 --cite Smith2025
+# 或使用 4 步问答引导模式：
+recman log -i
 
-# 4. 若日后普通编辑了该正式图表，记日志时自动降回 draft 并暂挂 P1-EV-01（不会误导出新哈希）；
-#    核验新图无误后，一条命令即可重新定稿并恢复 P1-EV-01：
-recman log "微调图1坐标轴字号" --attach-changed
-recman promote results/table1_summary.xlsx --stage official
+# 3. 核对无误后显式晋升为正式版
+recman promote REC-0001 --stage official --note "已确认可对外发布"
 
-# 5. 生成本周组会摘要 & 打开离线交互工作台
-recman digest --days 7 --out ./exports/weekly_digest.md
-recman view --out ./exports/recman_workbench.html
+# 4. 生成阶段 Markdown 摘要与 100% 离线 HTML 看板
+recman digest --days 7 --out ./exports/weekly_summary.md
+recman view --out ./exports/workbench.html
 
-# 6. 向 PaperRigor 导出仅含已核定正式成果的证据桥接表与完整备份包
-recman export --out-dir ./exports/paper1_handoff --formats all \
-  --manuscript-scope paper-1 --evidence-only --official-only
+# 5. 一键只读体检（台账完整性 + SHA-256 漂移 + AGENTS.md/CLAUDE.md 链接）
+recman checkup
 ```
 
-### Windows PowerShell 快速上手
+### Windows PowerShell
 
 ```powershell
-# 建议开启 UTF-8 输出（Windows PowerShell 5.1 / PowerShell 7 通用）
+# 建议开启 UTF-8 输出，避免中文显示乱码（PowerShell 5.1 / 7+ 通用）
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $env:PYTHONUTF8 = "1"
-$env:RECMAN_ROOT = "$PWD\my_research"
-$env:RECMAN_STATE_DIR = "$PWD\my_research_ledger"   # 账本放目录外，原件零改动
 
-# 1. 初始化并记一条日常工作日志（PowerShell 用反引号 ` 换行）
-recman init --label "硕士课题-实验记录" --idempotent
-recman log "完成批次2数据清洗并更新图1" `
-  --why "剔除饱和对照孔 (#4, #9) 后基线漂移消除" `
-  --next "周五组会向导师确认剔除阈值" `
-  --kind experiment --attach-changed
+# 指定待管理目录与外部台账目录
+$env:RECMAN_ROOT = "D:\Projects\MyApp"
+$env:RECMAN_STATE_DIR = "D:\ProjectLedgers\MyApp_recman"
 
-# 2. 定稿并挂接证据 ID（Windows 路径正反斜杠均可，建议双引号包裹含空格路径）
-recman promote "results\table1_summary.xlsx" --stage official --ver v1.0
-recman link "results\table1_summary.xlsx" --evidence P1-EV-01 --cite Smith2025
+# 零配置先查看项目状态（init 前后均可用）
+recman status
 
-# 3. 回查过去某天日志（清晰区分“当时版本”与“当前状态”）与反查旧哈希
-recman logs --since 2026-12-20 --until 2026-12-25
-recman lookup --hash <旧哈希前缀>
+# 初始化并记录今日工作（PowerShell 使用反引号 ` 换行）
+recman init --label "MyApp" --idempotent
+recman log "重构本地缓存并导出新版演示文稿" `
+  --kind dev `
+  --why "冷启动耗时降低 40%" `
+  --next "完成发版前检查清单" `
+  --attach-changed
 
-# 4. 生成周报、离线 HTML 工作台（直接用默认浏览器打开）及 PaperRigor 桥接导出
-recman digest --days 7 --out ".\exports\weekly_digest.md"
-recman view --out ".\exports\recman_workbench.html"
-Start-Process ".\exports\recman_workbench.html"
-recman export --out-dir ".\exports\paper1_handoff" --formats all `
-  --manuscript-scope paper-1 --evidence-only --official-only --utf8-bom
+# 确认定稿并生成、用默认浏览器直接打开离线 HTML 看板
+recman promote REC-0001 --stage official --note "v1.2 发版交付件"
+recman view --out "D:\ProjectExports\workbench.html"
+Start-Process "D:\ProjectExports\workbench.html"
+
+# 在 PowerShell 中直接解析 JSON 输出
+$res = recman status --json | ConvertFrom-Json
+$res.data.summary
 ```
 
-> 提示：若在 PowerShell 中解析 JSON，可直接通过管道交给 `ConvertFrom-Json`：
-> `$res = recman checkup --json | ConvertFrom-Json; $res.data.overall_status`
+### 已有老项目按范围安全接入（先预览，再提交）
 
-### 已有老项目按范围接入（先预览，再提交）
 ```bash
-recman baseline-draft --root ./existing_project --scope experiments --scope lit \
+# 仅扫描授权子目录，自动只读提取 Office/Markdown/BibTeX/ipynb 原生元数据
+recman baseline-draft --root ./existing_folder --scope docs --scope designs \
   --out ./draft_index.csv --md-out ./draft_index_preview.md
+
+# 核对 needs_review=true 行后，先干跑预览再原子入账
 recman register-batch ./draft_index.csv --accept-reviewed --dry-run
 recman register-batch ./draft_index.csv --accept-reviewed
 ```
 
 ---
 
-## AI Agent 直接调用
+## AI Agent 直接协作（`SKILL.md` + `--json`）
 
-无需部署 MCP 服务或常驻进程：将 `SKILL.md` 提供给任意支持终端的 Agent，并统一附加 `--json`（可置于子命令前或后）。`recman schema --json` 提供完整自描述契约；`log --entry-key <key> --idempotent` 与 `undo --to <TX-XXXX> --idempotent` 保障重试与中断恢复安全。
+无需部署 MCP 服务或常驻进程：将 `SKILL.md` 提供给任意支持终端的 Agent（Claude Code、Codex、Cursor 等），统一附加 `--json`（可置于子命令前或后）：
+
+- 全部 31 条子命令均可通过 `recman schema --json` 自描述发现，返回统一 JSON 包装与退出码（0–6）。
+- 支持 `log --entry-key <key> --idempotent` 幂等重试、`undo --to <TX-XXXX> --idempotent` 原子回滚、跨平台文件锁（`fcntl` / `msvcrt`）与 `rebuild --salvage` 故障自愈。
+- `checkup` 自动只读审计 `AGENTS.md`、`CLAUDE.md` 与 `项目说明.md` 中的显式文件链接，绝不擅自修改用户文档。
 
 ---
 
-## 可复现测试与对照基准
+## 可复现测试与多场景演示
 
-所有测试与基准脚本全部在临时目录中使用纯虚构合成文件运行：
+所有测试与示例脚本全部在临时目录中使用纯虚构合成文件运行，不接触任何真实个人资料：
 
 ```bash
-# 全量单元与集成测试（含 v1.0.0rc4 证据防静默漂移与日志历史快照回归）
+# 运行全量单元与集成测试（含 v1.0.0rc5 通用体验与 v1.0.0rc1-rc4 向后兼容回归）
 python3 -m unittest discover -s tests -v
 
-# v1.0.0rc3/rc4 与 v1.0.0rc2 跨周研究生工作流对照基准
-python3 examples/grad_student_multiweek_benchmark.py
+# 通用多领域端到端验收（软件开发 / 写作 / 学习 / 设计）
+python3 examples/general_projects_showcase.py
 
-# AI 托管项目体检/桥接基准、快速入门与 Agent 工作流演示
-python3 examples/ai_managed_project_benchmark.py
+# 快速入门与 AI Agent JSON 协作示例
 python3 examples/quickstart_demo.py
 python3 examples/agent_workflow_example.py
+
+# 可选科研场景对照基准（保留自 v1.0.0rc2-rc4）
+python3 examples/grad_student_multiweek_benchmark.py
+python3 examples/ai_managed_project_benchmark.py
 ```
 
 ---

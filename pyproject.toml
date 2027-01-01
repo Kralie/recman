@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recman"
-version = "1.0.0rc4"
-description = "Lightweight, zero-dependency, 100% offline research work-log & material version ledger CLI (human, offline HTML view & Agent ready)"
+version = "1.0.0rc5"
+description = "Lightweight, zero-dependency, 100% offline local project work-log & file version ledger CLI (everyday files stay in place; human, offline HTML view & Agent ready)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -17,16 +17,21 @@ maintainers = [
     { name = "Kralie" },
 ]
 keywords = [
-    "research",
-    "reproducibility",
+    "work-log",
     "version-ledger",
-    "metadata",
+    "file-tracking",
+    "project-management",
+    "local-first",
     "offline-cli",
     "agent-skill",
+    "reproducibility",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Education",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
@@ -34,7 +39,8 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "Topic :: Scientific/Engineering",
+    "Topic :: Office/Business",
+    "Topic :: Software Development :: Version Control",
     "Topic :: Utilities",
 ]
 dependencies = []
