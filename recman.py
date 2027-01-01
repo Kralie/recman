@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-recman — Lightweight Offline Research Record & Material Version Ledger CLI (v1.0.0rc4)
+recman — Lightweight Offline Local Project Work-Log & File Version Manager CLI (v1.0.0rc5)
 
 Maintainer: Kralie (https://github.com/Kralie/recman)
 License: PolyForm Noncommercial License 1.0.0 (PolyForm-Noncommercial-1.0.0)
@@ -8,21 +8,27 @@ License: PolyForm Noncommercial License 1.0.0 (PolyForm-Noncommercial-1.0.0)
 Design goals:
 - Zero external dependencies (Python 3.9+ standard library only).
 - 100% offline: zero network calls, zero telemetry, zero external services.
-- Strictly read-only on managed research files: never renames, moves, edits, or
-  deletes files inside the managed root directory.
-- Low-friction research record layer for ordinary grad students, existing-folder
-  researchers, and AI-managed (`AGENTS.md` / `项目说明.md`) workflows:
+- Strictly read-only on managed project files: never renames, moves, edits, or
+  deletes files inside the managed root directory ("originals stay in place").
+- Low-friction local record & version layer for everyday projects (software
+  development, writing, study, design, personal projects, and optional research)
+  as well as AI-agent workflows (`AGENTS.md` / `CLAUDE.md` / `项目说明.md`):
+  * `status` for a 1-second read-only snapshot of where you left off, disk changes,
+    pending reconfirmations, and tailored next commands (works even before `init`);
   * `log` (`--what/--why/--next --attach-changed`) for 1-step daily capture with
     read-only SHA-256 change detection (auto-attaching new files as `draft`,
     automatically demoting edited `official`/`milestone` files back to `draft`
-    and suspending approved `evidence_ids` until explicit `promote`, and storing
+    and suspending approved ref/evidence links until explicit `promote`, and storing
     immutable per-file historical snapshots inside every `LOG-XXXX` entry);
   * `promote` for explicit `draft -> official|milestone` graduation and 1-step
-    evidence re-confirmation;
-  * `digest` for advisor-ready weekly lab-meeting Markdown/JSON summaries;
-  * `view` for a 100% offline, zero-server single-file interactive HTML workbench;
+    link/evidence re-confirmation;
+  * `digest` for period-accurate Markdown/JSON progress summaries (resolving
+    historical revisions within the requested date window);
+  * `view` for a 100% offline, zero-server, bilingual (中文/EN) single-file
+    interactive HTML Workbench;
   * `checkup`, scoped & format-aware `baseline-draft` (Markdown/Word/Excel/PPT/BibTeX/ipynb),
-    and PaperRigor-aligned `evidence_bridge.csv` v1.1 (`--official-only` & pending-evidence guards).
+    and 17-column `evidence_bridge.csv` v1.1 (`--official-only` & pending-link guards,
+    preserving full PaperRigor compatibility).
 - Plain-text human-readable state (registry.json + WAL append-only history.jsonl)
   stored in a dedicated state directory.
 - Uniform `--json` CLI contract + self-describing `schema --json` + concise
@@ -65,15 +71,28 @@ try:
 except ImportError:  # pragma: no cover (non-Windows)
     msvcrt = None
 
-__version__ = "1.0.0rc4"
+__version__ = "1.0.0rc5"
 SCHEMA_VERSION = "1.0"
 API_VERSION = "1"
 BRIDGE_SCHEMA_VERSION = "1.1"
 SUPPORTED_EXPORT_FORMATS = ("csv", "bridge", "md", "json", "log", "html")
 VALID_STAGES = ("draft", "official", "milestone")
-VALID_LOG_KINDS = ("experiment", "reading", "analysis", "decision", "meeting", "writing", "note")
+VALID_LOG_KINDS = (
+    "note",
+    "decision",
+    "dev",
+    "writing",
+    "design",
+    "study",
+    "meeting",
+    "review",
+    "release",
+    "experiment",
+    "reading",
+    "analysis",
+)
 
-DEFAULT_GUIDE_DOC_LOWER = {"agents.md"}
+DEFAULT_GUIDE_DOC_LOWER = {"agents.md", "claude.md"}
 DEFAULT_GUIDE_DOC_EXACT_NFC = {"项目说明.md"}
 
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\r\n]+)\)")
@@ -124,19 +143,21 @@ DRAFT_PATH_TOKENS = {
 DRAFT_CJK_SUBSTRINGS = ("草稿", "初稿", "临时", "暂存", "待定", "试跑", "草图")
 
 KNOWN_FILE_EXTENSIONS = {
-    "md", "txt", "rst", "tex", "bib", "cls", "sty",
-    "csv", "tsv", "xls", "xlsx", "ods",
-    "json", "jsonl", "yaml", "yml", "toml", "xml", "ini", "cfg",
-    "pdf", "doc", "docx", "ppt", "pptx", "odt", "odp", "rtf",
+    "md", "txt", "rst", "tex", "bib", "cls", "sty", "org", "adoc", "epub",
+    "csv", "tsv", "xls", "xlsx", "ods", "numbers",
+    "json", "jsonl", "yaml", "yml", "toml", "xml", "ini", "cfg", "graphql", "proto",
+    "pdf", "doc", "docx", "ppt", "pptx", "odt", "odp", "rtf", "pages", "key",
     "png", "jpg", "jpeg", "gif", "svg", "tif", "tiff", "webp", "eps", "bmp",
+    "fig", "sketch", "xd", "psd", "ai", "blend", "drawio", "excalidraw",
     "py", "r", "rmd", "qmd", "ipynb", "sh", "bash", "zsh", "ps1", "bat",
-    "sql", "js", "ts", "html", "htm", "css", "c", "cpp", "h", "java", "jl", "m", "mat",
+    "sql", "js", "ts", "jsx", "tsx", "vue", "svelte", "html", "htm", "css", "scss", "less",
+    "c", "cpp", "h", "hpp", "java", "kt", "swift", "go", "rs", "rb", "php", "jl", "m", "mat",
     "parquet", "feather", "h5", "hdf5", "h5ad", "nc", "rds", "rda", "rdata", "sav", "dta",
     "pdb", "cif", "mmcif", "sdf", "mol", "mol2", "fasta", "fa", "fq", "fastq",
     "vcf", "bed", "gff", "gff3", "gtf", "bam", "sam",
     "zip", "tar", "gz", "tgz", "bz2", "xz", "7z",
     "log", "out", "err", "dat", "raw", "bin", "npy", "npz", "pkl", "pt", "pth", "ckpt", "onnx",
-    "wav", "mp3", "mp4", "mov", "avi",
+    "wav", "mp3", "mp4", "mov", "avi", "mkv", "webm", "flac", "m4a",
 }
 
 
@@ -787,7 +808,7 @@ def discover_root_and_state(
 
 
 def is_default_guide_doc(rel_posix: str) -> bool:
-    """Return True if rel_posix is a default AI/project guide doc (AGENTS.md / agents.md / 项目说明.md)."""
+    """Return True if rel_posix is a default AI/project guide doc (AGENTS.md / CLAUDE.md / 项目说明.md)."""
     base = posixpath.basename(rel_posix)
     if base.lower() in DEFAULT_GUIDE_DOC_LOWER:
         return True
@@ -1000,7 +1021,7 @@ def _infer_title_from_path(rel_posix: str) -> str:
 
 
 def _infer_category_from_path(rel_posix: str) -> str:
-    """Light, non-binding category suggestion for baseline-draft CSV."""
+    """Light, non-binding category suggestion for baseline-draft CSV and auto-attached files."""
     low = rel_posix.lower()
     parts = low.split("/")
     ext = posixpath.splitext(low)[1]
@@ -1011,20 +1032,38 @@ def _infer_category_from_path(rel_posix: str) -> str:
         return "experiment"
     if dir_tokens & {"reading", "readings", "lit", "literature", "papers", "refs", "references"}:
         return "reading"
+    if dir_tokens & {"study", "course", "courses", "lecture", "lectures", "homework", "exam", "syllabus", "book", "books"}:
+        return "study"
     if dir_tokens & {"decision", "decisions", "meeting", "meetings", "log", "logs", "notes"}:
         return "decision"
+    if dir_tokens & {"design", "designs", "ui", "ux", "brand", "mockup", "mockups", "figma", "assets"} or ext in (
+        ".fig", ".sketch", ".xd", ".psd", ".ai", ".blend", ".drawio", ".excalidraw",
+    ):
+        return "design"
     if dir_tokens & {"table", "tables", "results", "summary", "metrics", "data", "processed"}:
         return "table"
     if dir_tokens & {"fig", "figs", "figure", "figures", "plot", "plots", "charts"}:
         return "figure"
-    if dir_tokens & {"draft", "drafts", "manuscript", "manuscripts", "paper", "writing"}:
+    if dir_tokens & {"draft", "drafts", "manuscript", "manuscripts", "paper", "writing", "chapters", "articles", "posts"}:
         return "draft"
-    if dir_tokens & {"script", "scripts", "src", "code", "notebooks"} or ext in (".py", ".r", ".sh", ".ipynb", ".jl"):
+    if dir_tokens & {"script", "scripts", "src", "code", "notebooks", "app", "lib", "pkg", "cmd", "tests"} or ext in (
+        ".py", ".r", ".sh", ".ipynb", ".jl", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs",
+        ".java", ".kt", ".swift", ".c", ".cpp", ".h", ".sql", ".rb", ".php", ".vue", ".svelte",
+        ".html", ".css", ".scss",
+    ):
         return "code"
-    if ext in (".csv", ".tsv", ".xlsx", ".xls", ".parquet"):
+    if dir_tokens & {"docs", "doc", "spec", "specs", "rfc", "rfcs", "wiki", "manual", "guides"}:
+        return "doc"
+    if dir_tokens & {"media", "video", "audio", "recordings"} or ext in (
+        ".mp4", ".mov", ".avi", ".mkv", ".webm", ".mp3", ".wav", ".flac", ".m4a",
+    ):
+        return "media"
+    if ext in (".csv", ".tsv", ".xlsx", ".xls", ".parquet", ".ods", ".numbers"):
         return "table"
-    if ext in (".png", ".svg", ".jpg", ".jpeg", ".pdf", ".eps"):
+    if ext in (".png", ".svg", ".jpg", ".jpeg", ".webp", ".pdf", ".eps"):
         return "figure"
+    if ext in (".md", ".txt", ".docx", ".doc", ".pptx", ".ppt", ".rst", ".adoc", ".org", ".epub", ".rtf"):
+        return "doc"
     return "general"
 
 
@@ -1267,7 +1306,8 @@ def _extract_native_metadata(full_path: Path, rel_posix: str) -> Dict[str, Any]:
 
 def _render_offline_workbench_html(payload: Dict[str, Any]) -> str:
     """
-    Generate a 100% offline, zero-server, zero-CDN, XSS-safe single-file HTML Workbench.
+    Generate a 100% offline, zero-server, zero-CDN, XSS-safe single-file HTML Workbench
+    with instant 中文 / EN language toggle and historical-window digest resolution.
     All dynamic strings are stored in an escaped JSON script block and rendered via DOM textContent.
     """
     page_title = html.escape(str(payload.get("title") or payload.get("root_label") or "recman Workbench"))
@@ -1312,7 +1352,7 @@ body {{ margin: 0; font-family: var(--sans); background: var(--bg); color: var(-
 header {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }}
 .brand h1 {{ margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }}
 .brand .sub {{ font-size: 12px; color: var(--muted); font-family: var(--mono); margin-top: 2px; word-break: break-all; }}
-.hdr-actions {{ display: flex; gap: 8px; align-items: center; }}
+.hdr-actions {{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
 .btn {{ border: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 6px 12px; border-radius: 6px; font-size: 13px; cursor: pointer; }}
 .btn:hover {{ border-color: var(--accent); }}
 .btn.primary {{ background: var(--accent); color: #fff; border-color: var(--accent); }}
@@ -1370,6 +1410,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     </div>
     <div class="hdr-actions">
       <span class="badge b-ok" id="hdr-offline">100% OFFLINE · READ-ONLY SNAPSHOT</span>
+      <button class="btn" id="btn-lang" type="button">EN / 中文</button>
       <button class="btn" id="btn-theme" type="button">深浅主题</button>
     </div>
   </header>
@@ -1378,13 +1419,13 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
 
   <div class="toolbar">
     <div class="tabs" id="tab-bar">
-      <button class="tab active" data-tab="timeline" type="button">工作日志 Timeline</button>
-      <button class="tab" data-tab="files" type="button">文件台账 Files</button>
-      <button class="tab" data-tab="digest" type="button">周会摘要 Weekly Digest</button>
-      <button class="tab" data-tab="health" type="button">健康体检 Health</button>
+      <button class="tab active" data-tab="timeline" type="button" id="tab-timeline">工作日志 Timeline</button>
+      <button class="tab" data-tab="files" type="button" id="tab-files">文件台账 Files</button>
+      <button class="tab" data-tab="digest" type="button" id="tab-digest">阶段摘要 Digest</button>
+      <button class="tab" data-tab="health" type="button" id="tab-health">健康体检 Health</button>
     </div>
     <div class="search-box">
-      <input id="search-input" type="search" placeholder="搜索日志(做了什么/为什么/下一步)、文件名、ID、引文键、证据ID、SHA256...">
+      <input id="search-input" type="search" placeholder="搜索日志(做了什么/为什么/下一步)、文件名、ID、标签、标记、SHA256...">
     </div>
   </div>
 
@@ -1397,8 +1438,8 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
       <div class="tbl-wrap">
         <table>
           <thead>
-            <tr>
-              <th>File ID</th><th>Stage</th><th>Sync</th><th>Title</th><th>Ver</th><th>Date</th><th>Path</th><th>SHA-256</th><th>Links</th>
+            <tr id="files-thead-row">
+              <th>File ID</th><th>Stage</th><th>Sync</th><th>Title</th><th>Ver</th><th>Date</th><th>Path</th><th>SHA-256</th><th>Tags / Refs</th>
             </tr>
           </thead>
           <tbody id="files-tbody"></tbody>
@@ -1407,8 +1448,8 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     </section>
     <section id="view-digest" class="hidden">
       <div class="digest-bar">
-        <label>起始日期 <input type="date" id="dg-since"></label>
-        <label>截止日期 <input type="date" id="dg-until"></label>
+        <label><span id="lbl-since">起始日期</span> <input type="date" id="dg-since"></label>
+        <label><span id="lbl-until">截止日期</span> <input type="date" id="dg-until"></label>
         <button class="btn" id="dg-7d" type="button">近 7 天</button>
         <button class="btn" id="dg-14d" type="button">近 14 天</button>
         <button class="btn" id="dg-all" type="button">全部时间</button>
@@ -1422,7 +1463,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
 
   <footer>
     <span id="ft-left"></span>
-    <span>只读离线快照 · 绝不改动或上传原件</span>
+    <span id="ft-right">只读离线快照 · 原文件不搬家、不改动、不上传</span>
   </footer>
 </div>
 
@@ -1433,9 +1474,168 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
   if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {{
     document.body.classList.add('dark');
   }}
-  const state = {{ tab: 'timeline', query: '', stage: 'all', selectedFileId: null }};
+  const state = {{ tab: 'timeline', query: '', stage: 'all', selectedFileId: null, lang: 'zh' }};
   const recMap = Object.create(null);
   (DATA.records || []).forEach(r => {{ recMap[r.file_id] = r; }});
+
+  const I18N = {{
+    zh: {{
+      themeBtn: '深浅主题',
+      langBtn: 'English',
+      tabTimeline: '工作日志 Timeline',
+      tabFiles: '文件台账 Files',
+      tabDigest: '阶段摘要 Digest',
+      tabHealth: '健康体检 Health',
+      searchPlaceholder: '搜索日志(做了什么/为什么/下一步)、文件名、ID、标签、标记、SHA256...',
+      kpiLogs: '工作日志 (Work Logs)',
+      kpiOfficial: '正式/里程碑文件 (Official)',
+      kpiDrafts: '进行中草稿 (Drafts)',
+      kpiRefs: '已挂接标记/证据 (Linked)',
+      kpiIssues: '健康告警 (Issues)',
+      pillAll: '全部 All',
+      pillOfficial: '正式 Official',
+      pillMilestone: '里程碑 Milestone',
+      pillDraft: '草稿 Draft',
+      pillArchived: '已归档 Archived',
+      pillAttention: '需关注 Attention',
+      whyLabel: '为什么 / 判断:',
+      nextLabel: '下一步:',
+      emptyLogSearch: '没有匹配当前搜索词的工作日志。',
+      emptyLogInit: '暂无工作日志。运行 `recman log --what "..." --why "..." --next "..." --attach-changed` 即可低摩擦记录。',
+      closeDetail: '关闭详情',
+      pendingBadge: '待复核标记: ',
+      metaPath: '相对路径',
+      metaVerDateCat: '当前版本 / 日期 / 分类',
+      metaSha: 'SHA-256 (完整)',
+      metaLineage: '版本谱系',
+      metaLinks: '标签/引文 | 已生效标记/证据',
+      metaPending: '暂挂待复核标记/证据',
+      metaApproved: '上次已核定正式版',
+      metaNote: '备注',
+      revHistory: '修订历史',
+      revUnit: '版',
+      relLogs: '关联工作日志',
+      relLogsUnit: '条',
+      atLogTime: '当时',
+      currentLabel: '当前',
+      noSnapCur: '无历史快照·当前',
+      pathArrow: '路径→',
+      emptyFiles: '无匹配文件条目',
+      lblSince: '起始日期',
+      lblUntil: '截止日期',
+      btn7d: '近 7 天',
+      btn14d: '近 14 天',
+      btnAll: '全部时间',
+      btnCopy: '复制 Markdown',
+      copiedOk: '已复制 Markdown 到剪贴板',
+      copiedFail: '请手动选中下方文本复制',
+      ftRight: '只读离线快照 · 原文件不搬家、不改动、不上传',
+      dgTitle: '项目进展与阶段摘要',
+      dgWindow: '统计区间',
+      dgLogs: '工作日志',
+      dgOfficial: '正式/里程碑文件',
+      dgDrafts: '进行中草稿',
+      dgSec1: '## 1. 进展与关键决策',
+      dgNoLogs: '- 本区间暂无工作日志。',
+      dgWhy: '原因/判断',
+      dgFiles: '关联文件',
+      dgNext: '下一步',
+      dgSec2: '## 2. 正式与里程碑版本文件',
+      dgNoOfficial: '- 本区间无新增或修订的正式/里程碑文件。',
+      dgSec3: '## 3. 进行中草稿（未定稿，不作为正式交付/外部引用）',
+      dgNoDrafts: '- 无。',
+      dgSec4: '## 4. 待办下一步',
+      dgChangedNote: '后续→当前',
+      hlDocs: '说明文档已检',
+      hlRefs: '显式引用',
+      hlBroken: '断链',
+      hlSup: '旧版引用',
+      hlPendingTitle: 'PENDING RECONFIRMATION',
+      hlDraftWarnTitle: 'DRAFT LINK WARNING',
+      hlClean: '当前账本、磁盘指纹与说明文档显式引用均健康无告警。',
+      hlCmd: '建议命令:',
+    }},
+    en: {{
+      themeBtn: 'Theme',
+      langBtn: '中文',
+      tabTimeline: 'Work Logs',
+      tabFiles: 'Files',
+      tabDigest: 'Progress Digest',
+      tabHealth: 'Health',
+      searchPlaceholder: 'Search logs (what/why/next), filename, ID, tags, refs, SHA-256...',
+      kpiLogs: 'Work Logs',
+      kpiOfficial: 'Official / Milestone Files',
+      kpiDrafts: 'In-Progress Drafts',
+      kpiRefs: 'Linked Refs / Evidence',
+      kpiIssues: 'Health Issues',
+      pillAll: 'All',
+      pillOfficial: 'Official',
+      pillMilestone: 'Milestone',
+      pillDraft: 'Draft',
+      pillArchived: 'Archived',
+      pillAttention: 'Needs Attention',
+      whyLabel: 'Why / Rationale:',
+      nextLabel: 'Next step:',
+      emptyLogSearch: 'No work logs match your search query.',
+      emptyLogInit: 'No work logs yet. Run `recman log --what "..." --why "..." --next "..." --attach-changed` to capture your first entry.',
+      closeDetail: 'Close',
+      pendingBadge: 'Pending reconfirm: ',
+      metaPath: 'Relative path',
+      metaVerDateCat: 'Version / Date / Category',
+      metaSha: 'SHA-256 (full)',
+      metaLineage: 'Version lineage',
+      metaLinks: 'Tags/Cites | Active Refs/Evidence',
+      metaPending: 'Suspended pending refs/evidence',
+      metaApproved: 'Last approved snapshot',
+      metaNote: 'Note',
+      revHistory: 'Revision history',
+      revUnit: 'revs',
+      relLogs: 'Linked work logs',
+      relLogsUnit: 'entries',
+      atLogTime: 'at log time',
+      currentLabel: 'current',
+      noSnapCur: 'no snapshot · current',
+      pathArrow: 'path→',
+      emptyFiles: 'No matching file records',
+      lblSince: 'Since',
+      lblUntil: 'Until',
+      btn7d: 'Last 7d',
+      btn14d: 'Last 14d',
+      btnAll: 'All time',
+      btnCopy: 'Copy Markdown',
+      copiedOk: 'Markdown copied to clipboard',
+      copiedFail: 'Select and copy the Markdown text below',
+      ftRight: 'Read-only offline snapshot · Originals stay in place, never altered or uploaded',
+      dgTitle: 'Project Progress Digest',
+      dgWindow: 'Window',
+      dgLogs: 'Work logs',
+      dgOfficial: 'Official / Milestone files',
+      dgDrafts: 'In-progress drafts',
+      dgSec1: '## 1. Progress & Key Decisions',
+      dgNoLogs: '- No work logs in this date window.',
+      dgWhy: 'Why',
+      dgFiles: 'Linked files',
+      dgNext: 'Next',
+      dgSec2: '## 2. Official & Milestone Files',
+      dgNoOfficial: '- No official or milestone files created/revised in this window.',
+      dgSec3: '## 3. In-Progress Drafts (not yet finalized)',
+      dgNoDrafts: '- None.',
+      dgSec4: '## 4. Open Next Steps',
+      dgChangedNote: 'later→current',
+      hlDocs: 'Guide docs scanned',
+      hlRefs: 'Explicit refs',
+      hlBroken: 'Broken',
+      hlSup: 'Superseded',
+      hlPendingTitle: 'PENDING RECONFIRMATION',
+      hlDraftWarnTitle: 'DRAFT LINK WARNING',
+      hlClean: 'Ledger integrity, disk SHA-256 fingerprints, and guide-doc references are all clean.',
+      hlCmd: 'Suggested command:',
+    }},
+  }};
+
+  function t(key) {{
+    return (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
+  }}
 
   function el(tag, cls, text) {{
     const n = document.createElement(tag);
@@ -1467,6 +1667,30 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
   document.getElementById('btn-theme').addEventListener('click', () => {{
     document.body.classList.toggle('dark');
   }});
+  document.getElementById('btn-lang').addEventListener('click', () => {{
+    state.lang = state.lang === 'zh' ? 'en' : 'zh';
+    applyChromeI18n();
+    renderKPIs();
+    renderAll();
+  }});
+
+  function applyChromeI18n() {{
+    document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+    document.getElementById('btn-theme').textContent = t('themeBtn');
+    document.getElementById('btn-lang').textContent = t('langBtn');
+    document.getElementById('tab-timeline').textContent = t('tabTimeline');
+    document.getElementById('tab-files').textContent = t('tabFiles');
+    document.getElementById('tab-digest').textContent = t('tabDigest');
+    document.getElementById('tab-health').textContent = t('tabHealth');
+    document.getElementById('search-input').placeholder = t('searchPlaceholder');
+    document.getElementById('lbl-since').textContent = t('lblSince');
+    document.getElementById('lbl-until').textContent = t('lblUntil');
+    document.getElementById('dg-7d').textContent = t('btn7d');
+    document.getElementById('dg-14d').textContent = t('btn14d');
+    document.getElementById('dg-all').textContent = t('btnAll');
+    document.getElementById('dg-copy').textContent = t('btnCopy');
+    document.getElementById('ft-right').textContent = t('ftRight');
+  }}
 
   function renderKPIs() {{
     const grid = document.getElementById('kpi-grid');
@@ -1479,11 +1703,11 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     const issues = (DATA.checkup && typeof DATA.checkup.issue_count === 'number') ? DATA.checkup.issue_count : 0;
 
     const cards = [
-      {{ val: logN, lbl: '工作日志 (Work Logs)', tab: 'timeline', stage: 'all' }},
-      {{ val: officialN, lbl: '正式/里程碑文件 (Official)', tab: 'files', stage: 'official' }},
-      {{ val: draftN, lbl: '进行中草稿 (Drafts)', tab: 'files', stage: 'draft' }},
-      {{ val: evN, lbl: '已挂接证据文件 (Evidence)', tab: 'files', stage: 'all' }},
-      {{ val: issues, lbl: '健康告警 (Checkup Issues)', tab: 'health', stage: 'all' }},
+      {{ val: logN, lbl: t('kpiLogs'), tab: 'timeline', stage: 'all' }},
+      {{ val: officialN, lbl: t('kpiOfficial'), tab: 'files', stage: 'official' }},
+      {{ val: draftN, lbl: t('kpiDrafts'), tab: 'files', stage: 'draft' }},
+      {{ val: evN, lbl: t('kpiRefs'), tab: 'files', stage: 'all' }},
+      {{ val: issues, lbl: t('kpiIssues'), tab: 'health', stage: 'all' }},
     ];
     cards.forEach(c => {{
       const d = el('div', 'kpi');
@@ -1507,12 +1731,12 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     }}
     bar.classList.remove('hidden');
     const opts = [
-      ['all', '全部 All'],
-      ['official', '正式 Official'],
-      ['milestone', '里程碑 Milestone'],
-      ['draft', '草稿 Draft'],
-      ['archived', '已归档 Archived'],
-      ['attention', '需关注 Drifted/Superseded'],
+      ['all', t('pillAll')],
+      ['official', t('pillOfficial')],
+      ['milestone', t('pillMilestone')],
+      ['draft', t('pillDraft')],
+      ['archived', t('pillArchived')],
+      ['attention', t('pillAttention')],
     ];
     opts.forEach(([key, label]) => {{
       const b = el('button', 'pill' + (state.stage === key ? ' active' : ''), label);
@@ -1550,18 +1774,18 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     const fid = lf.file_id || '';
     if (lf.snapshot_available && lf.at_log_time) {{
       const h = lf.at_log_time;
-      let s = fid + ' ' + h.rel_path + ' · 当时: ' + h.version + ' [' + (h.stage || 'official') + '] ' + (h.sha256_12 || '');
+      let s = fid + ' ' + h.rel_path + ' · ' + t('atLogTime') + ': ' + h.version + ' [' + (h.stage || 'official') + '] ' + (h.sha256_12 || '');
       if (lf.changed_since_log && lf.current) {{
         const c = lf.current;
-        const pathNote = (c.rel_path && c.rel_path !== h.rel_path) ? (' 路径→' + c.rel_path) : '';
+        const pathNote = (c.rel_path && c.rel_path !== h.rel_path) ? (' ' + t('pathArrow') + c.rel_path) : '';
         const archNote = (c.status && c.status !== 'active') ? ' [archived]' : '';
-        s += ' → 当前: ' + c.version + ' [' + (c.stage || 'official') + '] ' + (c.sha256_12 || '') + pathNote + archNote;
+        s += ' → ' + t('currentLabel') + ': ' + c.version + ' [' + (c.stage || 'official') + '] ' + (c.sha256_12 || '') + pathNote + archNote;
       }}
       return s;
     }}
     const c = lf.current || recMap[fid];
     if (c) {{
-      return fid + ' ' + (c.rel_path || '') + ' · 无历史快照·当前: ' + (c.version || '') + ' [' + (c.stage || 'official') + '] ' + (c.sha256_12 || String(c.sha256 || '').slice(0, 12));
+      return fid + ' ' + (c.rel_path || '') + ' · ' + t('noSnapCur') + ': ' + (c.version || '') + ' [' + (c.stage || 'official') + '] ' + (c.sha256_12 || String(c.sha256 || '').slice(0, 12));
     }}
     return fid;
   }}
@@ -1570,18 +1794,18 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     const fid = lf.file_id || '';
     if (lf.snapshot_available && lf.at_log_time) {{
       const h = lf.at_log_time;
-      let s = '`' + h.rel_path + '` (`' + fid + '`, 当时: ' + h.version + ', ' + (h.stage || 'official') + ', `' + (h.sha256_12 || '') + '`';
+      let s = '`' + h.rel_path + '` (`' + fid + '`, ' + t('atLogTime') + ': ' + h.version + ', ' + (h.stage || 'official') + ', `' + (h.sha256_12 || '') + '`';
       if (lf.changed_since_log && lf.current) {{
         const c = lf.current;
-        const pathNote = (c.rel_path && c.rel_path !== h.rel_path) ? (', 路径→`' + c.rel_path + '`') : '';
+        const pathNote = (c.rel_path && c.rel_path !== h.rel_path) ? (', ' + t('pathArrow') + '`' + c.rel_path + '`') : '';
         const archNote = (c.status && c.status !== 'active') ? ', archived' : '';
-        s += ' -> 当前: ' + c.version + ', ' + (c.stage || 'official') + ', `' + (c.sha256_12 || '') + '`' + pathNote + archNote;
+        s += ' -> ' + t('currentLabel') + ': ' + c.version + ', ' + (c.stage || 'official') + ', `' + (c.sha256_12 || '') + '`' + pathNote + archNote;
       }}
       return s + ')';
     }}
     const c = lf.current || recMap[fid];
     if (c) {{
-      return '`' + (c.rel_path || '') + '` (`' + fid + '`, 无历史快照·当前: ' + (c.version || '') + ', ' + (c.stage || 'official') + ', `' + (c.sha256_12 || String(c.sha256 || '').slice(0, 12)) + '`)';
+      return '`' + (c.rel_path || '') + '` (`' + fid + '`, ' + t('noSnapCur') + ': ' + (c.version || '') + ', ' + (c.stage || 'official') + ', `' + (c.sha256_12 || String(c.sha256 || '').slice(0, 12)) + '`)';
     }}
     return fid;
   }}
@@ -1604,7 +1828,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
       return matchesQuery(hay);
     }});
     if (!filtered.length) {{
-      box.appendChild(el('div', 'empty', entries.length ? '没有匹配当前搜索词的工作日志。' : '暂无工作日志。运行 `recman log --what "..." --why "..." --next "..." --attach-changed` 即可低摩擦记录。'));
+      box.appendChild(el('div', 'empty', entries.length ? t('emptyLogSearch') : t('emptyLogInit')));
       return;
     }}
     filtered.forEach(e => {{
@@ -1621,13 +1845,13 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
       card.appendChild(el('div', 'log-what', e.what || ''));
       if (e.why) {{
         const r = el('div', 'log-row');
-        r.appendChild(el('span', 'k', '为什么 / 判断:'));
+        r.appendChild(el('span', 'k', t('whyLabel')));
         r.appendChild(document.createTextNode(e.why));
         card.appendChild(r);
       }}
       if (e.next_step) {{
         const r = el('div', 'log-row');
-        r.appendChild(el('span', 'k', '下一步:'));
+        r.appendChild(el('span', 'k', t('nextLabel')));
         r.appendChild(document.createTextNode(e.next_step));
         card.appendChild(r);
       }}
@@ -1643,8 +1867,8 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
         }});
         chips.appendChild(ch);
       }});
-      (e.cite_keys || []).forEach(c => chips.appendChild(el('span', 'badge b-muted', 'cite:' + c)));
-      (e.evidence_ids || []).forEach(ev => chips.appendChild(el('span', 'badge b-mile', 'ev:' + ev)));
+      (e.cite_keys || []).forEach(c => chips.appendChild(el('span', 'badge b-muted', 'tag:' + c)));
+      (e.evidence_ids || []).forEach(ev => chips.appendChild(el('span', 'badge b-mile', 'ref:' + ev)));
       if (chips.childNodes.length) card.appendChild(chips);
       box.appendChild(card);
     }});
@@ -1668,30 +1892,34 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     title.appendChild(el('span', syncBadgeClass(rec.sync_status || 'unknown'), rec.sync_status || 'unknown'));
     if ((rec.pending_evidence_ids || []).length) {{
       title.appendChild(document.createTextNode(' '));
-      title.appendChild(el('span', 'badge b-warn', '待复核证据: ' + rec.pending_evidence_ids.join(', ')));
+      title.appendChild(el('span', 'badge b-warn', t('pendingBadge') + rec.pending_evidence_ids.join(', ')));
     }}
     head.appendChild(title);
-    const closeBtn = el('button', 'btn', '关闭详情');
+    const closeBtn = el('button', 'btn', t('closeDetail'));
     closeBtn.type = 'button';
     closeBtn.addEventListener('click', () => {{ state.selectedFileId = null; renderFileDetail(); }});
     head.appendChild(closeBtn);
     panel.appendChild(head);
 
     const meta = [
-      ['相对路径', rec.rel_path],
-      ['当前版本 / 日期 / 分类', rec.version + ' | ' + rec.record_date + ' | ' + (rec.category || 'general')],
-      ['SHA-256 (完整)', rec.sha256 + ' (' + rec.size_bytes + ' B)'],
-      ['版本谱系', 'supersedes=' + (rec.supersedes || '-') + ' | superseded_by=' + ((rec.superseded_by || []).join(', ') || '-')],
-      ['引文 / 已生效证据', 'cite=' + ((rec.cite_keys || []).join(', ') || '-') + ' | evidence=' + ((rec.evidence_ids || []).join(', ') || '-')],
+      [t('metaPath'), rec.rel_path],
+      [t('metaVerDateCat'), rec.version + ' | ' + rec.record_date + ' | ' + (rec.category || 'general')],
+      [t('metaSha'), rec.sha256 + ' (' + rec.size_bytes + ' B)'],
+      [t('metaLineage'), 'supersedes=' + (rec.supersedes || '-') + ' | superseded_by=' + ((rec.superseded_by || []).join(', ') || '-')],
+      [t('metaLinks'), 'tags=' + ((rec.cite_keys || []).join(', ') || '-') + ' | refs=' + ((rec.evidence_ids || []).join(', ') || '-')],
     ];
     if ((rec.pending_evidence_ids || []).length) {{
-      meta.push(['暂挂待复核证据', rec.pending_evidence_ids.join(', ') + '（核验新版后执行 recman promote ' + rec.file_id + ' --stage ' + ((rec.approved_snapshot && rec.approved_snapshot.stage) || 'official') + '）']);
+      const tStage = (rec.approved_snapshot && rec.approved_snapshot.stage) || 'official';
+      const cmdHint = state.lang === 'zh'
+        ? ('（核验新版后执行 recman promote ' + rec.file_id + ' --stage ' + tStage + '）')
+        : (' (verify & run: recman promote ' + rec.file_id + ' --stage ' + tStage + ')');
+      meta.push([t('metaPending'), rec.pending_evidence_ids.join(', ') + cmdHint]);
     }}
     if (rec.approved_snapshot) {{
       const ap = rec.approved_snapshot;
-      meta.push(['上次已核定正式版', ap.version + ' [' + ap.stage + '] ' + ap.sha256_12 + ' (rev #' + ap.rev_no + ', ' + ap.record_date + ', evidence=' + ((ap.evidence_ids || []).join(', ') || '-') + ')']);
+      meta.push([t('metaApproved'), ap.version + ' [' + ap.stage + '] ' + ap.sha256_12 + ' (rev #' + ap.rev_no + ', ' + ap.record_date + ', refs=' + ((ap.evidence_ids || []).join(', ') || '-') + ')']);
     }}
-    meta.push(['备注', rec.note || '-']);
+    meta.push([t('metaNote'), rec.note || '-']);
     meta.forEach(([k, v]) => {{
       const r = el('div', 'log-row');
       r.appendChild(el('span', 'k', k + ':'));
@@ -1702,7 +1930,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     const revs = rec.revisions || [];
     if (revs.length) {{
       const h = el('div', 'log-row');
-      h.appendChild(el('span', 'k', '修订历史 (' + revs.length + ' 版):'));
+      h.appendChild(el('span', 'k', t('revHistory') + ' (' + revs.length + ' ' + t('revUnit') + '):'));
       panel.appendChild(h);
       revs.slice().reverse().forEach(rv => {{
         const r = el('div', 'log-row');
@@ -1715,7 +1943,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     const relLogs = (DATA.entries || []).filter(e => (e.file_ids || []).includes(rec.file_id));
     if (relLogs.length) {{
       const lh = el('div', 'log-row');
-      lh.appendChild(el('span', 'k', '关联工作日志 (' + relLogs.length + ' 条):'));
+      lh.appendChild(el('span', 'k', t('relLogs') + ' (' + relLogs.length + ' ' + t('relLogsUnit') + '):'));
       panel.appendChild(lh);
       relLogs.forEach(e => {{
         const r = el('div', 'log-row');
@@ -1724,7 +1952,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
         if (lf && lf.snapshot_available && lf.at_log_time) {{
           const h = lf.at_log_time;
           r.appendChild(document.createTextNode(' '));
-          r.appendChild(el('code', '', '当时: ' + h.version + ' [' + h.stage + '] ' + h.sha256_12));
+          r.appendChild(el('code', '', t('atLogTime') + ': ' + h.version + ' [' + h.stage + '] ' + h.sha256_12));
         }}
         r.appendChild(document.createTextNode(' ' + e.what));
         panel.appendChild(r);
@@ -1756,7 +1984,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
 
     if (!recs.length) {{
       const tr = el('tr');
-      const td = el('td', '', '无匹配文件条目');
+      const td = el('td', '', t('emptyFiles'));
       td.colSpan = 9;
       td.style.textAlign = 'center';
       td.style.color = 'var(--muted)';
@@ -1786,61 +2014,154 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
       tr.appendChild(tdSha);
       const linkParts = [].concat(r.cite_keys || [], r.evidence_ids || []);
       if ((r.pending_evidence_ids || []).length) {{
-        linkParts.push('待复核:' + r.pending_evidence_ids.join(','));
+        linkParts.push((state.lang === 'zh' ? '待复核:' : 'pending:') + r.pending_evidence_ids.join(','));
       }}
       tr.appendChild(el('td', '', linkParts.join(', ') || '-'));
       tbody.appendChild(tr);
     }});
   }}
 
+  function resolveWindowRecords(since, until) {{
+    const allEntries = DATA.entries || [];
+    const windowSnapsByFid = Object.create(null);
+    const postWindowLogByFid = Object.create(null);
+    allEntries.forEach(e => {{
+      const d = e.entry_date || '';
+      const inWin = (!since || d >= since) && (!until || d <= until);
+      const afterWin = Boolean(until && d > until);
+      getEntryLinkedFiles(e).forEach(lf => {{
+        if (inWin && lf.snapshot_available && lf.at_log_time) {{
+          (windowSnapsByFid[lf.file_id] = windowSnapsByFid[lf.file_id] || []).push({{ date: d, log_id: e.log_id, snap: lf.at_log_time }});
+        }}
+        if (afterWin) {{
+          postWindowLogByFid[lf.file_id] = true;
+        }}
+      }});
+    }});
+
+    const out = [];
+    (DATA.records || []).forEach(r => {{
+      if (!since && !until) {{
+        if (r.status !== 'active') return;
+        out.push(Object.assign({{}}, r, {{ changed_since_window: false }}));
+        return;
+      }}
+      const revs = Array.isArray(r.revisions) ? r.revisions : [];
+      const inWinRevs = revs.filter(rv => {{
+        const rd = rv.record_date || '';
+        return (!since || rd >= since) && (!until || rd <= until);
+      }});
+      if (!inWinRevs.length) {{
+        if (!revs.length && r.status === 'active') {{
+          const rd = r.record_date || '';
+          if ((!since || rd >= since) && (!until || rd <= until)) {{
+            out.push(Object.assign({{}}, r, {{ changed_since_window: false }}));
+          }}
+        }}
+        return;
+      }}
+      const winRev = inWinRevs[inWinRevs.length - 1];
+      let wVer = winRev.version || r.version || '';
+      let wStage = winRev.stage || r.stage || 'official';
+      let wPath = winRev.rel_path || r.rel_path || '';
+      let wSha = winRev.sha256 || r.sha256 || '';
+      const wDate = winRev.record_date || r.record_date || '';
+      const isLatestRev = revs.length > 0 && winRev === revs[revs.length - 1];
+      const wSnaps = windowSnapsByFid[r.file_id] || [];
+      if (isLatestRev && wSnaps.length && postWindowLogByFid[r.file_id]) {{
+        wSnaps.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.log_id).localeCompare(String(b.log_id)));
+        const lastSnap = wSnaps[wSnaps.length - 1].snap;
+        if (lastSnap && lastSnap.sha256 === wSha) {{
+          wVer = lastSnap.version || wVer;
+          wStage = lastSnap.stage || wStage;
+          wPath = lastSnap.rel_path || wPath;
+        }}
+      }}
+      const curStage = r.stage || 'official';
+      const changed = (wSha !== (r.sha256 || '') || wVer !== (r.version || '') || wStage !== curStage || wPath !== (r.rel_path || '') || r.status !== 'active');
+      let winEv = [];
+      if (wStage === 'official' || wStage === 'milestone') {{
+        if (!changed) {{
+          winEv = r.evidence_ids || [];
+        }} else if (r.approved_snapshot && r.approved_snapshot.sha256 === wSha) {{
+          winEv = r.approved_snapshot.evidence_ids || [];
+        }} else {{
+          winEv = r.evidence_ids || [];
+        }}
+      }}
+      out.push({{
+        file_id: r.file_id,
+        title: r.title,
+        stage: wStage,
+        version: wVer,
+        record_date: wDate,
+        rel_path: wPath,
+        sha256: wSha,
+        sha256_12: String(wSha).slice(0, 12),
+        cite_keys: r.cite_keys || [],
+        evidence_ids: winEv,
+        pending_evidence_ids: changed ? [] : (r.pending_evidence_ids || []),
+        changed_since_window: changed,
+        current_state: changed ? {{ version: r.version, stage: curStage, rel_path: r.rel_path, sha256_12: String(r.sha256 || '').slice(0, 12), status: r.status }} : null,
+      }});
+    }});
+    return out;
+  }}
+
   function buildDigestMarkdown(since, until) {{
     const entries = (DATA.entries || []).filter(e => (!since || e.entry_date >= since) && (!until || e.entry_date <= until));
-    const recs = (DATA.records || []).filter(r => r.status === 'active' && (!since || r.record_date >= since) && (!until || r.record_date <= until));
+    const recs = resolveWindowRecords(since, until);
     const official = recs.filter(r => (r.stage || 'official') !== 'draft');
     const drafts = recs.filter(r => (r.stage || 'official') === 'draft');
     const lines = [];
-    lines.push('# 科研进展与组会摘要 (' + (DATA.root_label || 'Project') + ')');
+    lines.push('# ' + t('dgTitle') + ' (' + (DATA.root_label || 'Project') + ')');
     lines.push('');
-    lines.push('- 统计区间: `' + (since || 'ALL') + '` ~ `' + (until || 'ALL') + '` | 工作日志: `' + entries.length + '` 条 | 正式/里程碑文件: `' + official.length + '` | 进行中草稿: `' + drafts.length + '`');
+    lines.push('- ' + t('dgWindow') + ': `' + (since || 'ALL') + '` ~ `' + (until || 'ALL') + '` | ' + t('dgLogs') + ': `' + entries.length + '` | ' + t('dgOfficial') + ': `' + official.length + '` | ' + t('dgDrafts') + ': `' + drafts.length + '`');
     lines.push('');
-    lines.push('## 1. 进展与关键决策');
+    lines.push(t('dgSec1'));
     if (!entries.length) {{
-      lines.push('- 本区间暂无工作日志。');
+      lines.push(t('dgNoLogs'));
     }} else {{
-      entries.forEach(e => {{
+      entries.slice().reverse().forEach(e => {{
         lines.push('- **[' + e.entry_date + '] [' + e.kind + '] ' + e.log_id + '**: ' + e.what);
-        if (e.why) lines.push('  - 原因/判断: ' + e.why);
+        if (e.why) lines.push('  - ' + t('dgWhy') + ': ' + e.why);
         const lfs = getEntryLinkedFiles(e);
         if (lfs.length) {{
-          lines.push('  - 关联文件: ' + lfs.map(formatLinkedMd).join(', '));
+          lines.push('  - ' + t('dgFiles') + ': ' + lfs.map(formatLinkedMd).join(', '));
         }}
-        if (e.next_step) lines.push('  - 下一步: ' + e.next_step);
+        if (e.next_step) lines.push('  - ' + t('dgNext') + ': ' + e.next_step);
       }});
     }}
     lines.push('');
-    lines.push('## 2. 正式与里程碑版本文件');
+    lines.push(t('dgSec2'));
     if (!official.length) {{
-      lines.push('- 本区间无新增/修订正式文件。');
+      lines.push(t('dgNoOfficial'));
     }} else {{
       official.forEach(r => {{
-        const ev = (r.evidence_ids || []).length ? (' | evidence=' + r.evidence_ids.join(',')) : '';
-        lines.push('- `' + r.file_id + '` [' + (r.stage || 'official') + '] **' + r.title + '** (' + r.version + ', ' + r.record_date + ') -> `' + r.rel_path + '` (`' + String(r.sha256 || '').slice(0, 12) + '`)' + ev);
+        const ev = (r.evidence_ids || []).length ? (' | refs=' + r.evidence_ids.join(',')) : '';
+        const ch = (r.changed_since_window && r.current_state)
+          ? (' [' + t('dgChangedNote') + ': ' + r.current_state.version + ' ' + r.current_state.stage + ' `' + r.current_state.sha256_12 + '`]')
+          : '';
+        lines.push('- `' + r.file_id + '` [' + (r.stage || 'official') + '] **' + r.title + '** (' + r.version + ', ' + r.record_date + ') -> `' + r.rel_path + '` (`' + String(r.sha256 || '').slice(0, 12) + '`)' + ev + ch);
       }});
     }}
     lines.push('');
-    lines.push('## 3. 进行中草稿（未定稿，不作为正式论文证据）');
+    lines.push(t('dgSec3'));
     if (!drafts.length) {{
-      lines.push('- 无。');
+      lines.push(t('dgNoDrafts'));
     }} else {{
       drafts.forEach(r => {{
-        const pend = (r.pending_evidence_ids || []).length ? (' [暂挂待复核证据: ' + r.pending_evidence_ids.join(',') + ']') : '';
-        lines.push('- `' + r.file_id + '` [draft] ' + r.title + ' (' + r.version + ', ' + r.record_date + ') -> `' + r.rel_path + '`' + pend);
+        const pend = (r.pending_evidence_ids || []).length ? (' [' + t('pendingBadge') + r.pending_evidence_ids.join(',') + ']') : '';
+        const ch = (r.changed_since_window && r.current_state)
+          ? (' [' + t('dgChangedNote') + ': ' + r.current_state.version + ' ' + r.current_state.stage + ' `' + r.current_state.sha256_12 + '`]')
+          : '';
+        lines.push('- `' + r.file_id + '` [draft] ' + r.title + ' (' + r.version + ', ' + r.record_date + ') -> `' + r.rel_path + '`' + pend + ch);
       }});
     }}
     const nexts = entries.filter(e => e.next_step).map(e => '- [' + e.entry_date + ' ' + e.log_id + '] ' + e.next_step);
     lines.push('');
-    lines.push('## 4. 待办下一步');
-    if (!nexts.length) lines.push('- 无。');
+    lines.push(t('dgSec4'));
+    if (!nexts.length) lines.push(t('dgNoDrafts'));
     else nexts.forEach(n => lines.push(n));
     return lines.join('\\n');
   }}
@@ -1852,7 +2173,10 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
   }}
 
   function setDigestPreset(days) {{
-    const dates = [].concat((DATA.entries || []).map(e => e.entry_date), (DATA.records || []).map(r => r.record_date)).filter(Boolean).sort();
+    const dates = [].concat(
+      (DATA.entries || []).map(e => e.entry_date),
+      (DATA.records || []).map(r => r.record_date)
+    ).filter(Boolean).sort();
     const anchor = dates.length ? dates[dates.length - 1] : new Date().toISOString().slice(0, 10);
     if (!days) {{
       document.getElementById('dg-since').value = '';
@@ -1875,9 +2199,9 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     const txt = document.getElementById('dg-preview').textContent;
     const st = document.getElementById('dg-status');
     if (navigator.clipboard && navigator.clipboard.writeText) {{
-      navigator.clipboard.writeText(txt).then(() => {{ st.textContent = '已复制 Markdown 到剪贴板'; }}).catch(() => {{ st.textContent = '请手动选中下方文本复制'; }});
+      navigator.clipboard.writeText(txt).then(() => {{ st.textContent = t('copiedOk'); }}).catch(() => {{ st.textContent = t('copiedFail'); }});
     }} else {{
-      st.textContent = '请手动选中下方文本复制';
+      st.textContent = t('copiedFail');
     }}
   }});
 
@@ -1889,18 +2213,20 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     const st = chk.overall_status || 'clean';
     headCard.appendChild(el('span', st === 'clean' ? 'badge b-ok' : 'badge b-warn', 'CHECKUP: ' + st.toUpperCase() + ' (' + (chk.issue_count || 0) + ' issues)'));
     const da = (chk.doc_audit && chk.doc_audit.summary) || {{}};
-    headCard.appendChild(el('div', 'log-row', '说明文档已检: ' + (da.docs_scanned || 0) + ' 份 | 显式引用: ' + (da.explicit_references_checked || 0) + ' | 断链: ' + (da.broken_doc_references || 0) + ' | 旧版引用: ' + (da.superseded_doc_references || 0)));
+    headCard.appendChild(el('div', 'log-row', t('hlDocs') + ': ' + (da.docs_scanned || 0) + ' | ' + t('hlRefs') + ': ' + (da.explicit_references_checked || 0) + ' | ' + t('hlBroken') + ': ' + (da.broken_doc_references || 0) + ' | ' + t('hlSup') + ': ' + (da.superseded_doc_references || 0)));
     box.appendChild(headCard);
 
     const pendingEv = (DATA.records || []).filter(r => r.status === 'active' && (r.pending_evidence_ids || []).length > 0);
     if (pendingEv.length) {{
       const pCard = el('div', 'card');
-      pCard.appendChild(el('span', 'badge b-warn', 'PENDING EVIDENCE RECONFIRMATION (' + pendingEv.length + ')'));
+      pCard.appendChild(el('span', 'badge b-warn', t('hlPendingTitle') + ' (' + pendingEv.length + ')'));
       pendingEv.forEach(r => {{
         const ap = r.approved_snapshot;
-        const apDesc = ap ? ('原已核定版 ' + ap.version + ' [' + ap.stage + '] ' + ap.sha256_12 + ' -> ') : '';
         const targetStage = (ap && ap.stage) || 'official';
-        pCard.appendChild(el('div', 'log-row', r.file_id + ' (' + r.rel_path + ') 修订后已自动降回 draft 并暂挂旧证据 [' + r.pending_evidence_ids.join(', ') + ']（' + apDesc + '当前草稿 ' + r.version + ' ' + String(r.sha256 || '').slice(0, 12) + '）— 核验新版后执行 recman promote ' + r.file_id + ' --stage ' + targetStage));
+        const msg = state.lang === 'zh'
+          ? (r.file_id + ' (' + r.rel_path + ') 修订后已自动降回 draft 并暂挂旧标记/证据 [' + r.pending_evidence_ids.join(', ') + ']（' + (ap ? ('原已核定版 ' + ap.version + ' [' + ap.stage + '] ' + ap.sha256_12 + ' -> ') : '') + '当前草稿 ' + r.version + ' ' + String(r.sha256 || '').slice(0, 12) + '）— 核验新版后执行 recman promote ' + r.file_id + ' --stage ' + targetStage)
+          : (r.file_id + ' (' + r.rel_path + ') was auto-demoted to draft after edits; suspended refs [' + r.pending_evidence_ids.join(', ') + '] — verify and run: recman promote ' + r.file_id + ' --stage ' + targetStage);
+        pCard.appendChild(el('div', 'log-row', msg));
       }});
       box.appendChild(pCard);
     }}
@@ -1908,16 +2234,19 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     const unpromoted = (DATA.records || []).filter(r => r.status === 'active' && r.stage === 'draft' && (r.evidence_ids || []).length > 0);
     if (unpromoted.length) {{
       const uCard = el('div', 'card');
-      uCard.appendChild(el('span', 'badge b-warn', 'DRAFT EVIDENCE WARNING'));
+      uCard.appendChild(el('span', 'badge b-warn', t('hlDraftWarnTitle')));
       unpromoted.forEach(r => {{
-        uCard.appendChild(el('div', 'log-row', r.file_id + ' (' + r.rel_path + ') 仍为 draft 阶段但挂接了论文证据 ' + r.evidence_ids.join(', ') + ' — 定稿前请执行 recman promote ' + r.file_id + ' --stage official'));
+        const msg = state.lang === 'zh'
+          ? (r.file_id + ' (' + r.rel_path + ') 仍为 draft 阶段但挂接了正式标记/证据 ' + r.evidence_ids.join(', ') + ' — 定稿前请执行 recman promote ' + r.file_id + ' --stage official')
+          : (r.file_id + ' (' + r.rel_path + ') is still draft with linked refs ' + r.evidence_ids.join(', ') + ' — run recman promote ' + r.file_id + ' --stage official when finalized');
+        uCard.appendChild(el('div', 'log-row', msg));
       }});
       box.appendChild(uCard);
     }}
 
     const acts = chk.recommended_actions || [];
     if (!acts.length && !unpromoted.length && !pendingEv.length) {{
-      box.appendChild(el('div', 'empty', '当前账本、磁盘指纹与说明文档显式引用均健康无告警。'));
+      box.appendChild(el('div', 'empty', t('hlClean')));
       return;
     }}
     acts.forEach(a => {{
@@ -1927,7 +2256,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
       c.appendChild(el('div', 'log-row', a.message || ''));
       if (a.suggested_command) {{
         const r = el('div', 'log-row');
-        r.appendChild(el('span', 'k', '建议命令:'));
+        r.appendChild(el('span', 'k', t('hlCmd')));
         r.appendChild(el('code', '', a.suggested_command));
         c.appendChild(r);
       }}
@@ -1939,8 +2268,8 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     document.querySelectorAll('#tab-bar .tab').forEach(b => {{
       b.classList.toggle('active', b.dataset.tab === state.tab);
     }});
-    ['timeline', 'files', 'digest', 'health'].forEach(t => {{
-      document.getElementById('view-' + t).classList.toggle('hidden', state.tab !== t);
+    ['timeline', 'files', 'digest', 'health'].forEach(tname => {{
+      document.getElementById('view-' + tname).classList.toggle('hidden', state.tab !== tname);
     }});
     renderPills();
     if (state.tab === 'timeline') renderTimeline();
@@ -1958,6 +2287,7 @@ footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--borde
     else if (state.tab === 'files') renderFiles();
   }});
 
+  applyChromeI18n();
   renderKPIs();
   setDigestPreset(7);
   renderAll();
@@ -2101,55 +2431,62 @@ def get_schema_specification() -> Dict[str, Any]:
         "exit_codes": EXIT_CODES,
         "commands": {
             "schema": {"mutating": False, "idempotent": True, "dry_run": False, "desc": "Output this machine-readable CLI contract"},
+            "status": {
+                "mutating": False,
+                "idempotent": True,
+                "dry_run": False,
+                "args": "[--ignore GLOB ...] [--limit N]",
+                "desc": "1-second read-only snapshot of where you left off (latest log, open next steps, modified/untracked files on disk, pending reconfirmations, and 1-3 tailored next commands); works even before init",
+            },
             "checkup": {
                 "mutating": False,
                 "idempotent": True,
                 "dry_run": False,
                 "args": "[--docs PATH ...] [--no-docs] [--ignore GLOB ...] [--include-unlisted]",
-                "desc": "One-click daily read-only checkup (ledger verify + SHA-256 disk scan + explicit doc-reference audit for AGENTS.md / 项目说明.md); works even before init",
+                "desc": "One-click daily read-only checkup (ledger verify + SHA-256 disk scan + explicit doc-reference audit for AGENTS.md / CLAUDE.md / 项目说明.md); works even before init",
             },
             "baseline-draft": {
                 "mutating": False,
                 "idempotent": True,
                 "dry_run": True,
                 "args": "[--out CSV_FILE] [--md-out MD_FILE] [--scope DIR ...] [--ignore GLOB ...] [--include-docs] [--allow-inside-root] [--dry-run]",
-                "desc": "Previewable read-only scoped legacy baseline backfill draft CSV (+ optional Markdown review index) reading native Markdown/Word/Excel/PPT/BibTeX/ipynb metadata; folds duplicates, tags rough drafts as stage=draft, and never guesses supersedes chains",
+                "desc": "Previewable read-only scoped baseline backfill draft CSV (+ optional Markdown review index) reading native Markdown/Word/Excel/PPT/BibTeX/ipynb metadata; folds duplicates, tags rough drafts as stage=draft, and never guesses supersedes chains",
             },
             "init": {"mutating": True, "idempotent": True, "dry_run": False, "args": "[--label STR] [--idempotent]"},
             "log": {
                 "mutating": True,
                 "idempotent": True,
                 "dry_run": True,
-                "args": "[--what STR] [--why STR] [--next STR] [--date YYYY-MM-DD] [--kind STR] [--files TARGET ...] [--attach-changed] [--scope DIR ...] [--include-docs] [--stage draft|official|milestone] [--cite KEY ...] [--evidence ID ...] [--entry-key STR] [--interactive] [--dry-run] [--idempotent]",
-                "desc": "Low-friction daily research work log capturing what/why/next with immutable per-file snapshots (file_snapshots) and optional read-only SHA-256 change detection (new files default to draft; modified official/milestone files automatically demote to draft and suspend approved evidence_ids into pending_evidence_ids until explicit promote)",
+                "args": "[--what STR] [--why STR] [--next STR] [--date YYYY-MM-DD] [--kind STR] [--files TARGET ...] [--attach-changed] [--scope DIR ...] [--include-docs] [--stage draft|official|milestone] [--tag|--cite KEY ...] [--ref|--evidence ID ...] [--entry-key STR] [--interactive] [--dry-run] [--idempotent]",
+                "desc": "Low-friction daily project work log capturing what/why/next with immutable per-file snapshots (file_snapshots) and optional read-only SHA-256 change detection (new files default to draft; modified official/milestone files automatically demote to draft and suspend approved ref/evidence links into pending_evidence_ids until explicit promote)",
             },
             "logs": {
                 "mutating": False,
                 "idempotent": True,
                 "dry_run": False,
                 "args": "[--since YYYY-MM-DD] [--until YYYY-MM-DD] [--kind STR] [--file TARGET] [--query STR] [--limit N]",
-                "desc": "List or filter chronological research work-log entries separating historical at_log_time file snapshots from current live state",
+                "desc": "List or filter chronological project work-log entries separating historical at_log_time file snapshots from current live state",
             },
             "promote": {
                 "mutating": True,
                 "idempotent": True,
                 "dry_run": False,
-                "args": "<id_or_path> [--stage official|milestone|draft] [--ver STR] [--note STR] [--drop-pending-evidence] [--idempotent]",
-                "desc": "Explicitly graduate a draft record to official or milestone (restoring any suspended pending_evidence_ids in 1 step unless --drop-pending-evidence is passed), or demote back to draft",
+                "args": "<id_or_path> [--stage official|milestone|draft] [--ver STR] [--note STR] [--drop-pending-refs|--drop-pending-evidence] [--idempotent]",
+                "desc": "Explicitly graduate a draft record to official or milestone (restoring any suspended pending_evidence_ids in 1 step unless --drop-pending-refs / --drop-pending-evidence is passed), or demote back to draft",
             },
             "digest": {
                 "mutating": False,
                 "idempotent": True,
                 "dry_run": False,
                 "args": "[--since YYYY-MM-DD] [--until YYYY-MM-DD] [--days N] [--all] [--scope DIR ...] [--out|--md-out MD_FILE] [--allow-inside-root]",
-                "desc": "Generate an advisor-ready weekly lab-meeting Markdown/JSON digest separating official/milestone versions from in-progress drafts and surfacing historical vs current log snapshots, open next steps, and health alerts",
+                "desc": "Generate a period-accurate Markdown/JSON progress digest resolving historical revisions within [since, until], separating official/milestone versions from in-progress drafts and surfacing open next steps and health alerts",
             },
             "view": {
                 "mutating": False,
                 "idempotent": True,
                 "dry_run": False,
                 "args": "--out HTML_FILE [--title STR] [--allow-inside-root]",
-                "desc": "Generate a 100% offline, zero-server, zero-CDN single-file interactive HTML Workbench (search, stage filters, historical vs current timeline, file lineage, weekly digest builder, health checkup)",
+                "desc": "Generate a 100% offline, zero-server, zero-CDN, bilingual (中文/EN) single-file interactive HTML Workbench (search, stage filters, historical vs current timeline, file lineage, period-accurate digest builder, health checkup)",
             },
             "scan": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[--ignore GLOB ...] [--all-untracked]"},
             "duplicates": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[--ignore GLOB ...]"},
@@ -2157,7 +2494,7 @@ def get_schema_specification() -> Dict[str, Any]:
                 "mutating": True,
                 "idempotent": True,
                 "dry_run": False,
-                "args": "<path> --title STR [--date YYYY-MM-DD] [--ver STR] [--category STR] [--stage draft|official|milestone] [--note STR] [--file-id ID] [--cite KEY ...] [--evidence ID ...] [--supersedes ID_OR_PATH] [--allow-duplicate] [--idempotent]",
+                "args": "<path> --title STR [--date YYYY-MM-DD] [--ver STR] [--category STR] [--stage draft|official|milestone] [--note STR] [--file-id ID] [--tag|--cite KEY ...] [--ref|--evidence ID ...] [--supersedes ID_OR_PATH] [--allow-duplicate] [--idempotent]",
             },
             "register-batch": {
                 "mutating": True,
@@ -2169,12 +2506,12 @@ def get_schema_specification() -> Dict[str, Any]:
             "revise": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> --ver STR [--date YYYY-MM-DD] [--note STR] [--title STR] [--stage draft|official|milestone] [--force-same-hash] [--idempotent]"},
             "update": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> [--title STR] [--date YYYY-MM-DD] [--ver STR] [--category STR] [--stage draft|official|milestone] [--note STR] [--supersedes ID_OR_PATH | --clear-supersedes] [--idempotent]"},
             "relocate": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_old_path> <new_path> [--accept-hash-change] [--idempotent]"},
-            "link": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> [--cite KEY ...] [--evidence ID ...] [--idempotent]"},
-            "unlink": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> [--cite KEY ...] [--evidence ID ...] [--idempotent]"},
+            "link": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> [--tag|--cite KEY ...] [--ref|--evidence ID ...] [--idempotent]"},
+            "unlink": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> [--tag|--cite KEY ...] [--ref|--evidence ID ...] [--idempotent]"},
             "archive": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> [--idempotent]"},
             "restore": {"mutating": True, "idempotent": True, "dry_run": False, "args": "<id_or_path> [--idempotent]"},
             "list": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[--status all|active|archived] [--stage all|draft|official|milestone] [--category STR]"},
-            "lookup": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[query] [--id ID] [--cite KEY] [--evidence ID] [--path REL] [--hash PREFIX] [--query STR] (searches both file records including historical revision hashes and pending evidence IDs, plus work-log snapshots)"},
+            "lookup": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[query] [--id ID] [--tag|--cite KEY] [--ref|--evidence ID] [--path REL] [--hash PREFIX] [--query STR] (searches both file records including historical revision hashes and pending ref/evidence IDs, plus work-log snapshots)"},
             "history": {"mutating": False, "idempotent": True, "dry_run": False, "args": "[--limit N] [--id ID]"},
             "undo": {"mutating": True, "idempotent": True, "dry_run": True, "args": "[--steps N | --to TX-XXXX] [--dry-run] [--idempotent] (idempotent supported with --to TX-XXXX; reverts both file records and work logs)"},
             "redo": {"mutating": True, "idempotent": False, "dry_run": True, "args": "[--steps N] [--dry-run]"},
@@ -2182,13 +2519,21 @@ def get_schema_specification() -> Dict[str, Any]:
                 "mutating": False,
                 "idempotent": True,
                 "dry_run": False,
-                "args": "--out-dir DIR [--formats all|csv,bridge,md,json,log,html] [--manuscript-scope STR] [--evidence-only] [--official-only] [--evidence-filter ID_OR_PREFIX ...] [--from-ledger LEDGER_CSV] [--utf8-bom] [--no-csv-escape] [--allow-inside-root]",
+                "args": "--out-dir DIR [--formats all|csv,bridge,md,json,log,html] [--scope-label|--manuscript-scope STR] [--ref-only|--evidence-only] [--official-only] [--ref-filter|--evidence-filter ID_OR_PREFIX ...] [--from-ledger LEDGER_CSV] [--utf8-bom] [--no-csv-escape] [--allow-inside-root]",
             },
             "restore-backup": {"mutating": True, "idempotent": True, "dry_run": True, "args": "<bundle.json> [--force] [--idempotent] [--dry-run]"},
             "verify": {"mutating": False, "idempotent": True, "dry_run": False, "args": ""},
             "rebuild": {"mutating": True, "idempotent": True, "dry_run": True, "args": "[--salvage] [--dry-run]"},
         },
         "contracts": {
+            "general_cli_aliases": {
+                "--tag": "--cite",
+                "--ref": "--evidence",
+                "--scope-label": "--manuscript-scope",
+                "--ref-only": "--evidence-only",
+                "--ref-filter": "--evidence-filter",
+                "--drop-pending-refs": "--drop-pending-evidence",
+            },
             "stage_lifecycle": {
                 "valid_stages": list(VALID_STAGES),
                 "defaults": {
@@ -2198,12 +2543,13 @@ def get_schema_specification() -> Dict[str, Any]:
                     "revise_content_changed_without_stage": "demoted_to_draft_with_pending_evidence_ids",
                     "legacy_records_without_stage": "official",
                 },
-                "draft_guard": "Auto-attached new files default to draft, and editing an existing official/milestone file via `log --attach-changed` (or `revise` without explicit `--stage official|milestone`) automatically demotes it to draft, preserves `approved_snapshot`, and moves active `evidence_ids` into `pending_evidence_ids` so neither `--official-only` nor `--evidence-only` ever binds approved evidence to an unverified hash; run `promote <target> --stage official|milestone` once verified to graduate and restore pending evidence in 1 step.",
+                "draft_guard": "Auto-attached new files default to draft, and editing an existing official/milestone file via `log --attach-changed` (or `revise` without explicit `--stage official|milestone`) automatically demotes it to draft, preserves `approved_snapshot`, and moves active `evidence_ids` into `pending_evidence_ids` so neither `--official-only` nor `--ref-only`/`--evidence-only` ever binds approved links to an unverified hash; run `promote <target> --stage official|milestone` once verified to graduate and restore pending links in 1 step.",
             },
             "work_log_entries": {
                 "id_format": "LOG-0001",
+                "valid_kinds": list(VALID_LOG_KINDS),
                 "fields": ["log_id", "entry_date", "kind", "what", "why", "next_step", "file_ids", "file_snapshots", "cite_keys", "evidence_ids", "entry_key", "created_at"],
-                "historical_vs_current": "Every new LOG-XXXX entry stores immutable `file_snapshots` at log creation time; `logs`, `lookup`, `digest`, `research_log.md`, and `workbench.html` expose both `at_log_time` and `current` states plus `changed_since_log`.",
+                "historical_vs_current": "Every new LOG-XXXX entry stores immutable `file_snapshots` at log creation time; `logs`, `lookup`, `digest`, `work_log.md`, and `workbench.html` expose both `at_log_time` and `current` states plus `changed_since_log`. Bounded `digest --since/--until` queries also resolve each record's historical revision state within the window (`changed_since_window` + `current_state`).",
                 "wal_atomicity": "A single `log --attach-changed` command writes the LOG-XXXX entry plus all auto-attached draft registrations and modified-file revisions in one atomic WAL transaction so `undo --steps 1` reverts all of them cleanly.",
             },
             "baseline_draft_csv": {
@@ -3360,6 +3706,224 @@ class RecordLedger:
             "warnings": doc_warnings,
         }
 
+    def project_status(
+        self,
+        extra_ignores: Optional[Sequence[str]] = None,
+        limit: int = 5,
+    ) -> Dict[str, Any]:
+        """
+        1-second read-only snapshot answering: where did I leave off, what changed on disk,
+        what needs reconfirmation, and what 1-3 commands should I run next?
+        Works cleanly even before `recman init` (zero-pollution, never writes to state_dir).
+        """
+        if not self.root.exists() or not self.root.is_dir():
+            raise RecmanError(
+                f"根目录不存在或不是目录: {self.root}",
+                code="ROOT_NOT_FOUND",
+                exit_code=EXIT_CODES["NOT_FOUND"],
+                details={"root": str(self.root)},
+            )
+
+        disk_cache = self._walk_disk_files(extra_ignores=extra_ignores)
+        ledger_initialized = self.registry_path.exists() or self.history_path.exists()
+        reg: Optional[Dict[str, Any]] = None
+        records: Dict[str, Dict[str, Any]] = {}
+        ledger_integrity: Dict[str, Any]
+
+        if ledger_initialized:
+            try:
+                integrity = self.inspect_integrity()
+                ledger_integrity = {"initialized": True, "ok": True, **integrity}
+                reg = self.load_registry()
+                records = reg.get("records", {})
+            except RecmanError as exc:
+                ledger_integrity = {
+                    "initialized": True,
+                    "ok": False,
+                    "status": exc.code.lower(),
+                    "code": exc.code,
+                    "message": exc.message,
+                    "recommended_action": exc.recommended_action,
+                    "details": exc.details,
+                }
+                reg = None
+        else:
+            ledger_integrity = {
+                "initialized": False,
+                "ok": True,
+                "status": "uninitialized",
+                "message": "当前目录尚未初始化 recman 账本（零侵入只读预览）。",
+            }
+
+        scan_res = self.scan_filesystem(
+            extra_ignores=extra_ignores,
+            _records_override=records,
+            _disk_cache=disk_cache,
+        )
+        s = scan_res["summary"]
+        active_recs = [r for r in records.values() if r.get("status", "active") == "active"]
+        official_n = sum(1 for r in active_recs if (r.get("stage") or "official") in ("official", "milestone"))
+        draft_n = sum(1 for r in active_recs if (r.get("stage") or "official") == "draft")
+        archived_n = sum(1 for r in records.values() if r.get("status", "active") != "active")
+
+        entries_all = self.list_work_logs(limit=0) if reg else []
+        latest_log = entries_all[0] if entries_all else None
+        open_next_steps = [
+            {
+                "log_id": e["log_id"],
+                "entry_date": e["entry_date"],
+                "kind": e["kind"],
+                "next_step": e["next_step"],
+            }
+            for e in entries_all
+            if e.get("next_step")
+        ][: max(1, int(limit))]
+
+        pending_reconfirmations: List[Dict[str, Any]] = []
+        for fid, rec in sorted(records.items()):
+            if rec.get("status", "active") != "active":
+                continue
+            pend = rec.get("pending_evidence_ids") or []
+            if pend:
+                ap = rec.get("approved_snapshot") or {}
+                target_stage = ap.get("stage") if ap.get("stage") in ("official", "milestone") else "official"
+                pending_reconfirmations.append(
+                    {
+                        "file_id": fid,
+                        "rel_path": rec["rel_path"],
+                        "stage": rec.get("stage") or "official",
+                        "current_version": rec.get("version", ""),
+                        "current_sha256_12": rec.get("sha256", "")[:12],
+                        "pending_evidence_ids": list(pend),
+                        "last_approved_version": ap.get("version"),
+                        "last_approved_sha256_12": ap.get("sha256_12"),
+                        "reconfirm_command": f"recman promote {fid} --stage {target_stage}",
+                    }
+                )
+
+        next_commands: List[Dict[str, str]] = []
+        if not ledger_initialized:
+            next_commands.append(
+                {
+                    "reason": "初始化项目账本（原文件不搬家、不改动）",
+                    "command": f"recman init --root \"{self.root}\"",
+                }
+            )
+            next_commands.append(
+                {
+                    "reason": "记录第一条工作日志并自动附着现有文件（默认草稿态）",
+                    "command": "recman log \"开始项目记录\" --attach-changed",
+                }
+            )
+            if scan_res["total_disk_files"] > 0:
+                next_commands.append(
+                    {
+                        "reason": "或为已有目录生成可审核的起始基线草稿",
+                        "command": "recman baseline-draft --dry-run",
+                    }
+                )
+        elif not ledger_integrity.get("ok", True):
+            next_commands.append(
+                {
+                    "reason": "检测到账本完整性异常，先演练从 WAL 历史重建",
+                    "command": "recman rebuild --dry-run",
+                }
+            )
+        else:
+            if pending_reconfirmations:
+                first_pr = pending_reconfirmations[0]
+                next_commands.append(
+                    {
+                        "reason": f"{len(pending_reconfirmations)} 个文件修改后暂挂了旧标记/证据，核验后一步定稿",
+                        "command": first_pr["reconfirm_command"],
+                    }
+                )
+            if s["modified"] > 0 or s["untracked"] > 0:
+                next_commands.append(
+                    {
+                        "reason": f"检测到 {s['modified']} 个已改文件、{s['untracked']} 个未登记文件，一步记录进展并自动附着",
+                        "command": "recman log \"记录本次进展\" --why \"...\" --next \"...\" --attach-changed",
+                    }
+                )
+            if s["moved"] > 0:
+                mv0 = scan_res["moved"][0]
+                cand0 = mv0["candidate_paths"][0]
+                next_commands.append(
+                    {
+                        "reason": f"检测到 {s['moved']} 个疑似移动/改名文件，保留原 file_id 更新路径",
+                        "command": f"recman relocate {mv0['file_id']} \"{cand0}\"",
+                    }
+                )
+            if not next_commands:
+                next_commands.append(
+                    {
+                        "reason": "目录与账本已同步，可生成阶段摘要或打开离线浏览工作台",
+                        "command": "recman digest --days 7",
+                    }
+                )
+                next_commands.append(
+                    {
+                        "reason": "导出单文件离线交互视图（浏览器双击查看）",
+                        "command": "recman view --out ../recman_workbench.html",
+                    }
+                )
+
+        if not ledger_initialized:
+            overall = "not_initialized"
+        elif (
+            not ledger_integrity.get("ok", True)
+            or s["modified"] > 0
+            or s["moved"] > 0
+            or s["missing"] > 0
+            or len(pending_reconfirmations) > 0
+        ):
+            overall = "attention"
+        else:
+            overall = "clean"
+
+        guide_docs_detected = sorted(rel for rel in disk_cache[0].keys() if is_default_guide_doc(rel))
+        category_counts: Dict[str, int] = {}
+        for rel in disk_cache[0].keys():
+            cat = _infer_category_from_path(rel)
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+
+        return {
+            "root": str(self.root),
+            "root_label": (reg.get("root_label") if reg else self.root.name),
+            "state_dir": str(self.state_dir),
+            "ledger_initialized": ledger_initialized,
+            "ledger_integrity": ledger_integrity,
+            "overall_status": overall,
+            "guide_docs_detected": guide_docs_detected,
+            "category_counts": dict(sorted(category_counts.items())),
+            "summary": {
+                "total_disk_files": scan_res["total_disk_files"],
+                "active_records": len(active_recs),
+                "official_and_milestone_records": official_n,
+                "draft_records": draft_n,
+                "archived_records": archived_n,
+                "work_logs": len(entries_all),
+                "modified_on_disk": s["modified"],
+                "moved_on_disk": s["moved"],
+                "missing_on_disk": s["missing"],
+                "untracked_files": s["untracked"],
+                "duplicate_groups": s["duplicate_groups"],
+                "pending_reconfirmations": len(pending_reconfirmations),
+                "open_next_steps": len(open_next_steps),
+            },
+            "latest_log": latest_log,
+            "open_next_steps": open_next_steps,
+            "changes_on_disk": {
+                "modified": scan_res["modified"][:10],
+                "moved": scan_res["moved"][:10],
+                "missing": scan_res["missing"][:10],
+                "untracked_sample": [u["rel_path"] for u in scan_res["untracked"][:10]],
+                "untracked_total": s["untracked"],
+            },
+            "pending_reconfirmations": pending_reconfirmations,
+            "next_commands": next_commands[:3],
+        }
+
     def checkup(
         self,
         docs: Optional[Sequence[str]] = None,
@@ -3371,8 +3935,8 @@ class RecordLedger:
         One-click daily read-only checkup combining:
           1. Ledger integrity check (if initialized; works cleanly even before `init`),
           2. Read-only SHA-256 filesystem scan (modified, moved, missing, duplicate groups),
-          3. Explicit file-reference audit across AGENTS.md / 项目说明.md (or --docs).
-        Strictly read-only: never modifies user documents, research files, or ledger state.
+          3. Explicit file-reference audit across AGENTS.md / CLAUDE.md / 项目说明.md (or --docs).
+        Strictly read-only: never modifies user documents, project files, or ledger state.
         """
         disk_cache = self._walk_disk_files(extra_ignores=extra_ignores)
         files_on_disk, _ = disk_cache
@@ -4992,7 +5556,7 @@ class RecordLedger:
         out_path: Optional[Path] = None,
         allow_inside_root: bool = False,
     ) -> Dict[str, Any]:
-        """Generate an advisor-ready weekly lab-meeting Markdown & structured JSON digest."""
+        """Generate a period-accurate Markdown & structured JSON progress digest."""
         norm_scopes = self._normalize_scopes(scopes)
         resolved_out: Optional[Path] = None
         if out_path is not None:
@@ -5001,7 +5565,7 @@ class RecordLedger:
                 try:
                     resolved_out.relative_to(self.root)
                     raise RecmanError(
-                        f"为避免污染受管目录，默认禁止将周报摘要写入 --root 内: {resolved_out}。"
+                        f"为避免污染受管目录，默认禁止将阶段摘要写入 --root 内: {resolved_out}。"
                         f"请指定外部路径，或确有必要时附加 --allow-inside-root",
                         code="EXPORT_INSIDE_ROOT",
                         exit_code=1,
@@ -5050,19 +5614,119 @@ class RecordLedger:
                     filtered_entries.append(ent)
             entries = filtered_entries
 
+        # Pre-index in-window and post-window log snapshots so historical periods stay accurate
+        # even when a file was later edited, promoted, relocated, or archived.
+        window_snaps_by_fid: Dict[str, List[Tuple[str, str, Dict[str, Any]]]] = {}
+        post_window_log_fids: Set[str] = set()
+        if since_d is not None or until_d is not None:
+            for ent in (reg.get("entries") or {}).values():
+                edate = ent.get("entry_date", "")
+                in_win = (not since_d or edate >= since_d) and (not until_d or edate <= until_d)
+                after_win = bool(until_d and edate > until_d)
+                for lf in _resolve_log_linked_files(ent, reg["records"]):
+                    fid_k = lf["file_id"]
+                    if in_win and lf.get("snapshot_available") and isinstance(lf.get("at_log_time"), dict):
+                        window_snaps_by_fid.setdefault(fid_k, []).append(
+                            (edate, ent.get("log_id", ""), lf["at_log_time"])
+                        )
+                    if after_win:
+                        post_window_log_fids.add(fid_k)
+
         official_records: List[Dict[str, Any]] = []
         draft_records: List[Dict[str, Any]] = []
         for fid, rec in sorted(reg["records"].items()):
-            if rec.get("status", "active") != "active":
+            if since_d is None and until_d is None:
+                if rec.get("status", "active") != "active":
+                    continue
+                if norm_scopes and not _matches_scope(rec["rel_path"], norm_scopes):
+                    continue
+                dec = decorate_record(rec, sup_map)
+                dec["changed_since_window"] = False
+                if dec["stage"] == "draft":
+                    draft_records.append(dec)
+                else:
+                    official_records.append(dec)
                 continue
-            if norm_scopes and not _matches_scope(rec["rel_path"], norm_scopes):
+
+            revs = rec.get("revisions") or []
+            in_win_revs = [
+                rv
+                for rv in revs
+                if (not since_d or rv.get("record_date", "") >= since_d)
+                and (not until_d or rv.get("record_date", "") <= until_d)
+            ]
+            if not in_win_revs:
+                if not revs and rec.get("status", "active") == "active":
+                    rdate = rec.get("record_date", "")
+                    if (not since_d or rdate >= since_d) and (not until_d or rdate <= until_d):
+                        if norm_scopes and not _matches_scope(rec["rel_path"], norm_scopes):
+                            continue
+                        dec = decorate_record(rec, sup_map)
+                        dec["changed_since_window"] = False
+                        if dec["stage"] == "draft":
+                            draft_records.append(dec)
+                        else:
+                            official_records.append(dec)
                 continue
-            rdate = rec.get("record_date", "")
-            if since_d and rdate < since_d:
+
+            win_rev = in_win_revs[-1]
+            w_ver = win_rev.get("version") or rec.get("version", "")
+            w_stage = win_rev.get("stage") or rec.get("stage") or "official"
+            w_path = win_rev.get("rel_path") or rec.get("rel_path", "")
+            w_sha = win_rev.get("sha256") or rec.get("sha256", "")
+            w_date = win_rev.get("record_date") or rec.get("record_date", "")
+            w_size = win_rev.get("size_bytes", rec.get("size_bytes", 0))
+
+            # If promote updated revs[-1] in place after `until_d`, prefer the in-window immutable snapshot
+            is_latest_rev = bool(revs) and (win_rev is revs[-1])
+            w_snaps = window_snaps_by_fid.get(fid, [])
+            if is_latest_rev and w_snaps and fid in post_window_log_fids:
+                w_snaps.sort(key=lambda t: (t[0], t[1]))
+                last_snap = w_snaps[-1][2]
+                if last_snap.get("sha256") == w_sha:
+                    w_ver = last_snap.get("version") or w_ver
+                    w_stage = last_snap.get("stage") or w_stage
+                    w_path = last_snap.get("rel_path") or w_path
+
+            if norm_scopes and not (_matches_scope(w_path, norm_scopes) or _matches_scope(rec["rel_path"], norm_scopes)):
                 continue
-            if until_d and rdate > until_d:
-                continue
+
             dec = decorate_record(rec, sup_map)
+            cur_stage = rec.get("stage") or "official"
+            changed_since_window = (
+                w_sha != rec.get("sha256", "")
+                or w_ver != rec.get("version", "")
+                or w_stage != cur_stage
+                or w_path != rec.get("rel_path", "")
+                or rec.get("status", "active") != "active"
+            )
+            dec["version"] = w_ver
+            dec["stage"] = w_stage
+            dec["record_date"] = w_date
+            dec["rel_path"] = w_path
+            dec["sha256"] = w_sha
+            dec["sha256_12"] = w_sha[:12]
+            dec["size_bytes"] = w_size
+            dec["window_rev_no"] = win_rev.get("rev_no")
+            dec["changed_since_window"] = changed_since_window
+            if changed_since_window:
+                dec["current_state"] = {
+                    "version": rec.get("version", ""),
+                    "stage": cur_stage,
+                    "record_date": rec.get("record_date", ""),
+                    "rel_path": rec.get("rel_path", ""),
+                    "sha256": rec.get("sha256", ""),
+                    "sha256_12": rec.get("sha256", "")[:12],
+                    "status": rec.get("status", "active"),
+                }
+                dec["pending_evidence_ids"] = []
+                if w_stage == "draft":
+                    dec["evidence_ids"] = []
+                else:
+                    ap = rec.get("approved_snapshot")
+                    if isinstance(ap, dict) and ap.get("sha256") == w_sha:
+                        dec["evidence_ids"] = list(ap.get("evidence_ids") or [])
+
             if dec["stage"] == "draft":
                 draft_records.append(dec)
             else:
@@ -5076,12 +5740,12 @@ class RecordLedger:
 
         window_label = f"{since_d or 'START'} ~ {until_d or 'LATEST'}"
         lines = [
-            f"# 科研周报与组会摘要 ({sanitize_md_cell(reg.get('root_label', self.root.name))})",
+            f"# 项目进展与阶段摘要 ({sanitize_md_cell(reg.get('root_label', self.root.name))})",
             "",
             f"- 统计区间: `{window_label}` | 生成时间 (UTC): `{utc_now_iso()}` | 工具版本: `recman v{__version__}`",
             f"- 工作日志: `{len(entries)}` 条 | 正式/里程碑版本文件: `{len(official_records)}` | 进行中草稿: `{len(draft_records)}` | 健康体检问题: `{chk['issue_count']}`",
             "",
-            "## 1. 进展与关键决策（为什么这么做）",
+            "## 1. 进展与关键决策（做了什么 / 为什么）",
             "",
         ]
         if not entries:
@@ -5097,39 +5761,47 @@ class RecordLedger:
                 if e.get("cite_keys") or e.get("evidence_ids"):
                     ce_parts = []
                     if e.get("cite_keys"):
-                        ce_parts.append("引文: " + ", ".join(sanitize_md_cell(c) for c in e["cite_keys"]))
+                        ce_parts.append("标签/引文: " + ", ".join(sanitize_md_cell(c) for c in e["cite_keys"]))
                     if e.get("evidence_ids"):
-                        ce_parts.append("证据: " + ", ".join(sanitize_md_cell(ev) for ev in e["evidence_ids"]))
+                        ce_parts.append("关联标记/证据: " + ", ".join(sanitize_md_cell(ev) for ev in e["evidence_ids"]))
                     lines.append(f"  - {' | '.join(ce_parts)}")
                 if e.get("next_step"):
                     lines.append(f"  - 下一步: {sanitize_md_cell(e['next_step'])}")
 
-        lines.extend(["", "## 2. 正式与里程碑版本文件（可供组会/论文直接追溯）", ""])
+        lines.extend(["", "## 2. 正式与里程碑版本文件（已定稿，可直接交付或追溯）", ""])
         if not official_records:
             lines.append("- 本区间无新增或修订的正式/里程碑文件。")
         else:
-            lines.append("| 文件ID | 阶段 | 版本 | 日期 | 标题 | 相对路径 | SHA256(12) | 证据/引文 |")
+            lines.append("| 文件ID | 阶段 | 版本 | 日期 | 标题 | 相对路径 | SHA256(12) | 标签/标记 |")
             lines.append("|---|---|---|---|---|---|---|---|")
             for rec in official_records:
                 links = sanitize_md_cell(", ".join(rec.get("evidence_ids", []) + rec.get("cite_keys", [])) or "-")
+                ver_cell = sanitize_md_cell(rec["version"])
+                if rec.get("changed_since_window") and isinstance(rec.get("current_state"), dict):
+                    cs = rec["current_state"]
+                    ver_cell += f" (后续→当前 {sanitize_md_cell(cs['version'])} {cs['stage']} `{cs['sha256_12']}`)"
                 lines.append(
-                    f"| `{rec['file_id']}` | {rec['stage']} | {sanitize_md_cell(rec['version'])} | "
+                    f"| `{rec['file_id']}` | {rec['stage']} | {ver_cell} | "
                     f"{rec['record_date']} | {sanitize_md_cell(rec['title'])} | `{sanitize_md_cell(rec['rel_path'])}` | "
                     f"`{rec['sha256_12']}` | {links} |"
                 )
 
-        lines.extend(["", "## 3. 进行中草稿（未定稿，不作为正式论文证据）", ""])
+        lines.extend(["", "## 3. 进行中草稿（未定稿，不作为正式交付/外部引用）", ""])
         if not draft_records:
             lines.append("- 本区间无待定稿草稿。")
         else:
             for rec in draft_records:
                 pend_s = (
-                    f" [暂挂待复核证据: {','.join(rec['pending_evidence_ids'])}]"
+                    f" [暂挂待复核标记/证据: {','.join(rec['pending_evidence_ids'])}]"
                     if rec.get("pending_evidence_ids")
                     else ""
                 )
+                ch_s = ""
+                if rec.get("changed_since_window") and isinstance(rec.get("current_state"), dict):
+                    cs = rec["current_state"]
+                    ch_s = f" [后续→当前: {cs['version']} {cs['stage']} `{cs['sha256_12']}`]"
                 lines.append(
-                    f"- `{rec['file_id']}` [draft] {sanitize_md_cell(rec['title'])} ({rec['version']}, {rec['record_date']}) -> `{rec['rel_path']}` (`{rec['sha256_12']}`){pend_s}"
+                    f"- `{rec['file_id']}` [draft] {sanitize_md_cell(rec['title'])} ({rec['version']}, {rec['record_date']}) -> `{rec['rel_path']}` (`{rec['sha256_12']}`){pend_s}{ch_s}"
                 )
 
         lines.extend(["", "## 4. 待办下一步", ""])
@@ -7187,7 +7859,7 @@ class RecordLedger:
         if "md" in fmt_list:
             entries_count = len(reg.get("entries") or {})
             lines = [
-                f"# 科研记录与资料版本履历导出 ({sanitize_md_cell(reg.get('root_label', ''))})",
+                f"# 项目记录与文件版本履历 ({sanitize_md_cell(reg.get('root_label', ''))})",
                 "",
                 f"- 导出时间 (UTC): `{export_ts}` | 工具版本: `recman v{__version__}`",
                 f"- 已登记条目数: `{len(records_sorted)}`（磁盘正常: `{scan_res['summary']['ok']}`，内容变更: `{scan_res['summary']['modified']}`，疑似移动: `{scan_res['summary']['moved']}`，缺失: `{scan_res['summary']['missing']}`，未登记新文件: `{scan_res['summary']['untracked']}`）| 工作日志: `{entries_count}` 条",
@@ -7195,7 +7867,7 @@ class RecordLedger:
                 "",
                 "## 1. 当前登记清单",
                 "",
-                "| 文件ID | 状态 | 阶段 | 同步状态 | 标题 | 日期 | 版本 | 相对路径 | SHA256(12) | 版本谱系 | 引用/证据关联 |",
+                "| 文件ID | 状态 | 阶段 | 同步状态 | 标题 | 日期 | 版本 | 相对路径 | SHA256(12) | 版本谱系 | 标签/标记关联 |",
                 "|---|---|---|---|---|---|---|---|---|---|---|",
             ]
             for rec in records_sorted:
@@ -7217,7 +7889,7 @@ class RecordLedger:
                     f"`{rec.get('sha256','')[:12]}` | {lineage} | {links} |"
                 )
 
-            lines.extend(["", "## 2. 重复内容、漂移、待复核证据与旧版引用告警", ""])
+            lines.extend(["", "## 2. 重复内容、漂移、待复核标记与旧版引用告警", ""])
             any_alert = False
             if scan_res["duplicate_groups"]:
                 any_alert = True
@@ -7252,21 +7924,21 @@ class RecordLedger:
                         else "上次已核定正式版"
                     )
                     lines.append(
-                        f"- 正式版修改后旧证据已暂挂 `{fid}` [draft] (`{rec['rel_path']}`, 当前 `{rec['version']}` `{rec['sha256'][:12]}`；{prev_s}): "
-                        f"待复核证据 `{rec['pending_evidence_ids']}` 不会随草稿导出，请核验后执行 `recman promote {fid} --stage {target_stage}`"
+                        f"- 正式版修改后旧标记/证据已暂挂 `{fid}` [draft] (`{rec['rel_path']}`, 当前 `{rec['version']}` `{rec['sha256'][:12]}`；{prev_s}): "
+                        f"待复核标记 `{rec['pending_evidence_ids']}` 不会随草稿导出，请核验后执行 `recman promote {fid} --stage {target_stage}`"
                     )
                 if rec.get("status", "active") == "active" and sup_map.get(fid) and rec.get("evidence_ids"):
                     any_alert = True
                     lines.append(
-                        f"- 旧版仍挂接证据 `{fid}` ({rec['version']}，已被 `{','.join(sup_map[fid])}` 替代): 关联证据 `{rec['evidence_ids']}`，请确认是否归档或改引新版"
+                        f"- 旧版仍挂接标记/证据 `{fid}` ({rec['version']}，已被 `{','.join(sup_map[fid])}` 替代): 关联标记 `{rec['evidence_ids']}`，请确认是否归档或改引新版"
                     )
                 if rec.get("status", "active") == "active" and (rec.get("stage") or "official") == "draft" and rec.get("evidence_ids"):
                     any_alert = True
                     lines.append(
-                        f"- 未定稿草稿已挂接证据 `{fid}` [draft] (`{rec['rel_path']}`): 关联证据 `{rec['evidence_ids']}`，建议审核后执行 `recman promote {fid} --stage official`"
+                        f"- 未定稿草稿已挂接标记/证据 `{fid}` [draft] (`{rec['rel_path']}`): 关联标记 `{rec['evidence_ids']}`，建议审核后执行 `recman promote {fid} --stage official`"
                     )
             if not any_alert:
-                lines.append("- 未检测到重复、漂移、待复核证据、旧版证据或未定稿证据挂接告警。")
+                lines.append("- 未检测到重复、漂移、待复核标记、旧版引用或未定稿挂接告警。")
 
             lines.extend(["", "## 3. 操作与版本履历（倒序）", ""])
             lines.append("| 交易号 | 时间 (UTC) | 操作 | 目标ID | 摘要 |")
@@ -7284,7 +7956,7 @@ class RecordLedger:
         if "log" in fmt_list:
             all_logs = self.list_work_logs(limit=0)
             log_lines = [
-                f"# 科研工作日志台账 ({sanitize_md_cell(reg.get('root_label', ''))})",
+                f"# 项目工作日志台账 ({sanitize_md_cell(reg.get('root_label', ''))})",
                 "",
                 f"- 导出时间 (UTC): `{export_ts}` | 工具版本: `recman v{__version__}` | 日志总数: `{len(all_logs)}` 条",
                 "- 说明：本台账由 `recman` 只读导出，记录“做了什么 / 为什么 / 涉及文件（区分记录当时版本与当前最新状态）/ 下一步”，无需 CLI 即可在任意 Markdown 工具阅读或打印存档。",
@@ -7309,14 +7981,14 @@ class RecordLedger:
                     if ent.get("cite_keys") or ent.get("evidence_ids"):
                         ce_parts = []
                         if ent.get("cite_keys"):
-                            ce_parts.append("引文: " + ", ".join(f"`{sanitize_md_cell(c)}`" for c in ent["cite_keys"]))
+                            ce_parts.append("标签/引文: " + ", ".join(f"`{sanitize_md_cell(c)}`" for c in ent["cite_keys"]))
                         if ent.get("evidence_ids"):
-                            ce_parts.append("证据: " + ", ".join(f"`{sanitize_md_cell(ev)}`" for ev in ent["evidence_ids"]))
-                        log_lines.append(f"- **引文 / 证据**: {' | '.join(ce_parts)}")
+                            ce_parts.append("关联标记/证据: " + ", ".join(f"`{sanitize_md_cell(ev)}`" for ev in ent["evidence_ids"]))
+                        log_lines.append(f"- **标签 / 关联标记**: {' | '.join(ce_parts)}")
                     if ent.get("next_step"):
                         log_lines.append(f"- **下一步**: {sanitize_md_cell(ent['next_step'])}")
                     log_lines.append("")
-            p = out_dir / "research_log.md"
+            p = out_dir / "work_log.md"
             atomic_write_text(p, "\n".join(log_lines).rstrip() + "\n", encoding="utf-8")
             written["log"] = str(p)
 
@@ -7356,12 +8028,12 @@ def build_parser() -> JsonAwareArgumentParser:
 
     p = JsonAwareArgumentParser(
         prog="recman",
-        description=f"轻量离线科研记录与资料版本登记助手（v{__version__}：零依赖、JSON CLI、只读原件、工作日志/周报/离线视图）",
+        description=f"轻量离线本地项目记录与文件版本管理工具（v{__version__}：零依赖、JSON CLI、原文件不搬家、工作日志/阶段摘要/离线视图）",
     )
     p.add_argument(
         "--root",
         default=None,
-        help="受管资料根目录（可设环境变量 RECMAN_ROOT，或在已初始化子目录内自动发现；可置于子命令前或后）",
+        help="受管项目根目录（可设环境变量 RECMAN_ROOT，或在已初始化子目录内自动发现；可置于子命令前或后）",
     )
     p.add_argument(
         "--state-dir",
@@ -7377,11 +8049,19 @@ def build_parser() -> JsonAwareArgumentParser:
     sub.add_parser("schema", parents=[common], help="输出面向 Agent 的自描述命令/错误码/JSON 契约")
 
     sp = sub.add_parser(
+        "status",
+        parents=[common],
+        help="一秒只读概览：上次做到哪、待办下一步、磁盘变更、待复核标记与 1-3 条下一步建议（免建账本也可运行）",
+    )
+    sp.add_argument("--ignore", action="append", default=[], help="附加忽略通配符（可重复）")
+    sp.add_argument("--limit", type=int, default=5, help="最多显示多少条待办下一步（默认 5）")
+
+    sp = sub.add_parser(
         "checkup",
         parents=[common],
-        help="一键日常只读体检：账本校验 + SHA-256 漂移/重复扫描 + AGENTS.md/项目说明.md 显式引用核对（免建账本也可运行）",
+        help="一键日常只读体检：账本校验 + SHA-256 漂移/重复扫描 + AGENTS.md/CLAUDE.md/项目说明.md 显式引用核对（免建账本也可运行）",
     )
-    sp.add_argument("--docs", action="append", default=[], help="显式指定待核对说明文档（可重复；省略则自动发现 AGENTS.md/项目说明.md）")
+    sp.add_argument("--docs", action="append", default=[], help="显式指定待核对说明文档（可重复；省略则自动发现 AGENTS.md/CLAUDE.md/项目说明.md）")
     sp.add_argument("--no-docs", action="store_true", help="跳过说明文档引用核对，仅执行账本校验与磁盘扫描")
     sp.add_argument("--ignore", action="append", default=[], help="附加忽略通配符（可重复）")
     sp.add_argument("--include-unlisted", action="store_true", help="额外列出未被说明文档显式提及的磁盘文件（默认关闭以避免噪音）")
@@ -7389,41 +8069,41 @@ def build_parser() -> JsonAwareArgumentParser:
     sp = sub.add_parser(
         "baseline-draft",
         parents=[common],
-        help="为已有项目生成可审核的起始基线草稿 CSV/Markdown（支持 --scope 范围授权与原生格式元数据只读提取，不猜替代链）",
+        help="为已有项目目录生成可审核的起始基线草稿 CSV/Markdown（支持 --scope 范围授权与原生格式元数据只读提取，不猜替代链）",
     )
     sp.add_argument("--out", default=None, help="草稿 CSV 输出路径（建议放在 --root 之外；省略则仅预览）")
     sp.add_argument("--md-out", default=None, help="可选：同步输出人类可读的 Markdown 审核清单（建议放在 --root 之外）")
     sp.add_argument("--scope", action="append", default=[], help="仅索引显式授权的子目录或路径前缀（可重复）")
     sp.add_argument("--ignore", action="append", default=[], help="附加忽略通配符（可重复）")
-    sp.add_argument("--include-docs", action="store_true", help="将 AGENTS.md / 项目说明.md 也纳入草稿（默认排除）")
+    sp.add_argument("--include-docs", action="store_true", help="将 AGENTS.md / CLAUDE.md / 项目说明.md 也纳入草稿（默认排除）")
     sp.add_argument("--allow-inside-root", action="store_true", help="允许将草稿文件写入 --root 内（默认禁止）")
     sp.add_argument("--dry-run", action="store_true", help="仅预览草稿行与统计，不写入任何文件")
 
     sp = sub.add_parser(
         "log",
         parents=[common],
-        help="低摩擦科研工作日志：记录今天做了什么/为什么/改了哪些文件/下一步（支持 --attach-changed 只读自动附着变更，默认草稿态）",
+        help="低摩擦项目工作日志：记录做了什么/为什么/改了哪些文件/下一步（支持 --attach-changed 只读自动附着变更，默认草稿态）",
     )
     sp.add_argument("what_pos", nargs="?", default=None, help="可选快捷写法：直接填写做了什么（等同 --what）")
     sp.add_argument("--what", default=None, help="今天做了什么（简明一句话；支持位置参数或 -i 交互输入）")
     sp.add_argument("--why", default="", help="为什么这么做 / 关键判断依据")
-    sp.add_argument("--next", dest="next_step", default="", help="下一步计划或待验证事项")
+    sp.add_argument("--next", dest="next_step", default="", help="下一步计划或待办事项")
     sp.add_argument("--date", default=None, help="日志日期 (YYYY-MM-DD，省略则用宿主系统当天日期)")
-    sp.add_argument("--kind", choices=list(VALID_LOG_KINDS), default="note", help="日志类型（默认 note）")
+    sp.add_argument("--kind", choices=list(VALID_LOG_KINDS), default="note", help="日志类型（默认 note；支持 dev/writing/design/study/decision/meeting/review/release 等）")
     sp.add_argument("--files", action="append", default=[], help="显式关联的文件ID或相对路径（可重复）")
     sp.add_argument("--attach-changed", action="store_true", help="只读扫描 SHA-256 变更：已登记修改自动打新修订，新文件自动登记为草稿(draft)并关联本条日志")
     sp.add_argument("--scope", action="append", default=[], help="配合 --attach-changed：仅附着显式授权子目录/路径前缀内的变更（可重复）")
-    sp.add_argument("--include-docs", action="store_true", help="配合 --attach-changed：连同 AGENTS.md/项目说明.md 的新建一并附着（默认跳过）")
-    sp.add_argument("--stage", choices=list(VALID_STAGES), default="draft", help="自动登记新文件时的阶段标签（默认 draft，防草稿误当正式证据）")
-    sp.add_argument("--cite", action="append", default=[], help="关联引文键（可重复）")
-    sp.add_argument("--evidence", action="append", default=[], help="关联论文证据ID（可重复）")
+    sp.add_argument("--include-docs", action="store_true", help="配合 --attach-changed：连同 AGENTS.md/CLAUDE.md/项目说明.md 的新建一并附着（默认跳过）")
+    sp.add_argument("--stage", choices=list(VALID_STAGES), default="draft", help="自动登记新文件时的阶段标签（默认 draft，防草稿误当正式定稿）")
+    sp.add_argument("--tag", "--cite", dest="cite", action="append", default=[], help="关联主题标签或参考键（--cite 为兼容别名，可重复）")
+    sp.add_argument("--ref", "--evidence", dest="evidence", action="append", default=[], help="关联交付物/任务/证据编号（--evidence 为兼容别名，可重复）")
     sp.add_argument("--entry-key", default=None, help="可选外部幂等键（供 Agent 安全重试避免重复写入）")
     sp.add_argument("--ignore", action="append", default=[], help="配合 --attach-changed 的附加忽略通配符（可重复）")
-    sp.add_argument("-i", "--interactive", action="store_true", help="面向普通研究生的4步问答引导记录模式（仅限终端交互使用）")
+    sp.add_argument("-i", "--interactive", action="store_true", help="面向新手的4步问答引导记录模式（仅限终端交互使用）")
     sp.add_argument("--dry-run", action="store_true", help="仅预演本次日志将附着/修订哪些文件，不写入账本")
     sp.add_argument("--idempotent", action="store_true", help="若同 entry_key（或完全相同的日志）已存在，返回 ok=true, changed=false")
 
-    sp = sub.add_parser("logs", parents=[common], help="按日期/类型/文件/关键词检索科研工作日志")
+    sp = sub.add_parser("logs", parents=[common], help="按日期/类型/文件/关键词检索项目工作日志")
     sp.add_argument("--since", default=None, help="起始日期 (YYYY-MM-DD)")
     sp.add_argument("--until", default=None, help="截止日期 (YYYY-MM-DD)")
     sp.add_argument("--kind", choices=list(VALID_LOG_KINDS), default=None, help="按日志类型过滤")
@@ -7431,29 +8111,29 @@ def build_parser() -> JsonAwareArgumentParser:
     sp.add_argument("--query", default=None, help="全文关键词搜索（含 what/why/next/关联文件）")
     sp.add_argument("--limit", type=int, default=20, help="最多返回条数（默认 20；0 表示不限）")
 
-    sp = sub.add_parser("promote", parents=[common], help="将草稿文件显式定稿为 official 或 milestone（若存在因修改而暂挂的旧证据则一步恢复；不改原件）")
+    sp = sub.add_parser("promote", parents=[common], help="将草稿文件显式定稿为 official 或 milestone（若存在因修改而暂挂的旧标记/证据则一步恢复；不改原件）")
     sp.add_argument("target", help="文件ID（如 REC-0001）或相对路径")
     sp.add_argument("--stage", choices=list(VALID_STAGES), default="official", help="目标阶段：official / milestone / draft（默认 official）")
     sp.add_argument("--ver", default=None, dest="ver", help="可选：同步指定定稿版本号（如 v1.0）")
     sp.add_argument("--note", default=None, help="可选：更新定稿备注")
-    sp.add_argument("--drop-pending-evidence", action="store_true", help="定稿时清空而不恢复之前暂挂的旧证据ID")
+    sp.add_argument("--drop-pending-refs", "--drop-pending-evidence", dest="drop_pending_evidence", action="store_true", help="定稿时清空而不恢复之前暂挂的旧标记/证据ID")
     sp.add_argument("--idempotent", action="store_true", help="若已处于目标阶段且无其他变更，返回 ok=true, changed=false")
 
-    sp = sub.add_parser("digest", parents=[common], help="生成按周组会摘要与进展交接 Markdown（含进展/原因/正式产出/草稿/下一步/健康体检）")
+    sp = sub.add_parser("digest", parents=[common], help="生成周期精确的阶段摘要与交接 Markdown（含进展/原因/正式产出/草稿/下一步/健康体检）")
     sp.add_argument("--since", default=None, help="起始日期 (YYYY-MM-DD)")
     sp.add_argument("--until", default=None, help="截止日期 (YYYY-MM-DD)")
     sp.add_argument("--days", type=int, default=7, help="未指定 --since/--until 时的回看天数（默认 7 天，锚定最近记录日期）")
     sp.add_argument("--all", dest="include_all", action="store_true", help="汇总全部历史周期而非仅最近 N 天")
     sp.add_argument("--scope", action="append", default=[], help="仅汇总指定子目录/路径前缀内的记录与日志（可重复）")
-    sp.add_argument("--out", "--md-out", dest="out", default=None, help="可选：将周报 Markdown 写入外部文件（省略则直接输出）")
-    sp.add_argument("--allow-inside-root", action="store_true", help="允许将周报文件写入 --root 内（默认禁止）")
+    sp.add_argument("--out", "--md-out", dest="out", default=None, help="可选：将阶段摘要 Markdown 写入外部文件（省略则直接输出）")
+    sp.add_argument("--allow-inside-root", action="store_true", help="允许将摘要文件写入 --root 内（默认禁止）")
 
-    sp = sub.add_parser("view", parents=[common], help="生成零依赖、完全离线的单文件交互工作台 HTML（免装环境、浏览器双击即可搜索/看时间线/复制周报）")
+    sp = sub.add_parser("view", parents=[common], help="生成零依赖、完全离线的单文件双语交互工作台 HTML（免装环境、浏览器双击即可搜索/看时间线/复制摘要）")
     sp.add_argument("--out", required=True, help="输出 HTML 路径（建议放在 --root 之外，如 ../recman_workbench.html）")
     sp.add_argument("--title", default=None, help="可选：自定义页面标题")
     sp.add_argument("--allow-inside-root", action="store_true", help="允许将 HTML 写入 --root 内（默认禁止）")
 
-    sp = sub.add_parser("init", parents=[common], help="初始化登记账本")
+    sp = sub.add_parser("init", parents=[common], help="初始化项目登记账本")
     sp.add_argument("--label", default=None, help="项目/资料集显示名称")
     sp.add_argument("--idempotent", action="store_true", help="若账本已存在且健康，返回 ok=true, changed=false")
 
@@ -7466,15 +8146,15 @@ def build_parser() -> JsonAwareArgumentParser:
 
     sp = sub.add_parser("register", parents=[common], help="主动登记一个本地文件（日期默认系统当天，版本默认 v1.0，阶段默认 official）")
     sp.add_argument("path", help="相对 --root 的文件路径")
-    sp.add_argument("--title", required=True, help="用户登记标题")
+    sp.add_argument("--title", required=True, help="文件登记标题")
     sp.add_argument("--date", default=None, help="登记日期 (YYYY-MM-DD，省略则用宿主系统当天日期)")
     sp.add_argument("--ver", default=None, dest="ver", help="版本号（默认 v1.0）")
-    sp.add_argument("--category", default="general", help="资料类别（如 reading/experiment/decision/draft/table）")
+    sp.add_argument("--category", default="general", help="文件类别（如 code/doc/design/study/draft/table/figure/media 等）")
     sp.add_argument("--stage", choices=list(VALID_STAGES), default="official", help="文件阶段（draft/official/milestone，默认 official）")
     sp.add_argument("--note", default="", help="变更或用途备注")
     sp.add_argument("--file-id", default=None, help="自定义文件ID（省略则自动生成 REC-0001）")
-    sp.add_argument("--cite", action="append", default=[], help="关联引文键（可多次指定）")
-    sp.add_argument("--evidence", action="append", default=[], help="关联论文证据槽位/主张ID（可多次指定）")
+    sp.add_argument("--tag", "--cite", dest="cite", action="append", default=[], help="关联主题标签或参考键（--cite 为兼容别名，可多次指定）")
+    sp.add_argument("--ref", "--evidence", dest="evidence", action="append", default=[], help="关联交付物/任务/证据编号（--evidence 为兼容别名，可多次指定）")
     sp.add_argument("--supersedes", default=None, help="声明本文件替代哪个旧 file_id 或路径")
     sp.add_argument("--allow-duplicate", action="store_true", help="允许登记与已有条目内容指纹相同的副本")
     sp.add_argument("--idempotent", action="store_true", help="若同路径已登记且内容与参数一致，返回 ok=true, changed=false")
@@ -7488,13 +8168,13 @@ def build_parser() -> JsonAwareArgumentParser:
     sp = sub.add_parser("show", parents=[common], help="查看单条记录的完整详情、阶段、实时同步状态、修订时间线与替代谱系")
     sp.add_argument("target", help="文件ID（如 REC-0001）或相对路径")
 
-    sp = sub.add_parser("revise", parents=[common], help="当已登记文件内容更新后，记录新版本快照（正式版内容变动默认自动降回 draft 并暂挂旧证据，除非显式指定 --stage official/milestone）")
+    sp = sub.add_parser("revise", parents=[common], help="当已登记文件内容更新后，记录新版本快照（正式版内容变动默认自动降回 draft 并暂挂旧标记/证据，除非显式指定 --stage official/milestone）")
     sp.add_argument("target", help="文件ID 或相对路径")
     sp.add_argument("--ver", required=True, dest="ver", help="新版本号")
     sp.add_argument("--date", default=None, help="修订日期 (YYYY-MM-DD，默认系统当天)")
     sp.add_argument("--note", default="", help="修订说明")
     sp.add_argument("--title", default=None, help="可选：同步更新标题")
-    sp.add_argument("--stage", choices=list(VALID_STAGES), default=None, help="可选：显式指定修订后的阶段（省略时正式版内容变动自动降回 draft 并暂挂旧证据）")
+    sp.add_argument("--stage", choices=list(VALID_STAGES), default=None, help="可选：显式指定修订后的阶段（省略时正式版内容变动自动降回 draft 并暂挂旧标记/证据）")
     sp.add_argument("--force-same-hash", action="store_true", help="允许内容未变时仍打新版本快照")
     sp.add_argument("--idempotent", action="store_true", help="若当前版本与磁盘指纹已匹配，返回 ok=true, changed=false")
 
@@ -7516,16 +8196,16 @@ def build_parser() -> JsonAwareArgumentParser:
     sp.add_argument("--accept-hash-change", action="store_true", help="若移动同时修改了内容，允许一并更新指纹")
     sp.add_argument("--idempotent", action="store_true", help="若记录已位于 new_path 且指纹匹配，返回 ok=true, changed=false")
 
-    sp = sub.add_parser("link", parents=[common], help="为文件添加引文键或论文证据槽位关联")
+    sp = sub.add_parser("link", parents=[common], help="为文件添加主题标签或交付物/任务/证据编号关联")
     sp.add_argument("target", help="文件ID 或相对路径")
-    sp.add_argument("--cite", action="append", default=[])
-    sp.add_argument("--evidence", action="append", default=[])
+    sp.add_argument("--tag", "--cite", dest="cite", action="append", default=[])
+    sp.add_argument("--ref", "--evidence", dest="evidence", action="append", default=[])
     sp.add_argument("--idempotent", action="store_true", help="若关联均已存在，返回 ok=true, changed=false")
 
-    sp = sub.add_parser("unlink", parents=[common], help="从文件移除引文键或论文证据槽位关联")
+    sp = sub.add_parser("unlink", parents=[common], help="从文件移除主题标签或交付物/任务/证据编号关联")
     sp.add_argument("target", help="文件ID 或相对路径")
-    sp.add_argument("--cite", action="append", default=[])
-    sp.add_argument("--evidence", action="append", default=[])
+    sp.add_argument("--tag", "--cite", dest="cite", action="append", default=[])
+    sp.add_argument("--ref", "--evidence", dest="evidence", action="append", default=[])
     sp.add_argument("--idempotent", action="store_true", help="若关联均已不存在，返回 ok=true, changed=false")
 
     sp = sub.add_parser("archive", parents=[common], help="软归档条目（不删除历史，不改动本地文件）")
@@ -7541,11 +8221,11 @@ def build_parser() -> JsonAwareArgumentParser:
     sp.add_argument("--stage", choices=["all", "draft", "official", "milestone"], default="all")
     sp.add_argument("--category", default=None)
 
-    sp = sub.add_parser("lookup", parents=[common], help="按关键词/文件ID/引文键/证据ID/路径/指纹前缀反查（同时匹配文件记录与工作日志）")
+    sp = sub.add_parser("lookup", parents=[common], help="按关键词/文件ID/标签/关联编号/路径/指纹前缀反查（同时匹配文件记录与工作日志）")
     sp.add_argument("query_pos", nargs="?", default=None, help="可选快捷模糊查询词（等同 --query）")
     sp.add_argument("--id", dest="file_id", default=None)
-    sp.add_argument("--cite", default=None)
-    sp.add_argument("--evidence", default=None)
+    sp.add_argument("--tag", "--cite", dest="cite", default=None)
+    sp.add_argument("--ref", "--evidence", dest="evidence", default=None)
     sp.add_argument("--path", default=None)
     sp.add_argument("--hash", dest="hash_prefix", default=None)
     sp.add_argument("--query", default=None)
@@ -7564,14 +8244,14 @@ def build_parser() -> JsonAwareArgumentParser:
     sp.add_argument("--steps", type=int, default=1)
     sp.add_argument("--dry-run", action="store_true", help="仅预览重做影响，不实际写入")
 
-    sp = sub.add_parser("export", parents=[common], help="导出清单CSV、PaperRigor桥接表CSV、Markdown履历、可读日志台账、离线HTML工作台与JSON备份包")
+    sp = sub.add_parser("export", parents=[common], help="导出清单CSV、关联桥接表CSV、Markdown履历、可读日志台账、离线HTML工作台与JSON备份包")
     sp.add_argument("--out-dir", required=True, help="导出目录（建议放在受管目录之外）")
     sp.add_argument("--formats", default="all", help="逗号分隔: csv,bridge,md,json,log,html 或 all")
-    sp.add_argument("--manuscript-scope", default=None, help="可选：标注本次桥接导出所属稿件/论文作用域（如 paper-1）")
-    sp.add_argument("--evidence-only", action="store_true", help="桥接表仅导出挂接了 evidence_id 的条目")
+    sp.add_argument("--scope-label", "--manuscript-scope", dest="manuscript_scope", default=None, help="可选：标注本次桥接导出所属交付/项目作用域（如 release-v2 或 paper-1）")
+    sp.add_argument("--ref-only", "--evidence-only", dest="evidence_only", action="store_true", help="桥接表仅导出挂接了关联编号/evidence_id 的条目")
     sp.add_argument("--official-only", action="store_true", help="桥接表仅导出已定稿(official/milestone)条目，过滤未定稿草稿(draft)")
-    sp.add_argument("--evidence-filter", action="append", default=[], help="仅导出 evidence_id 匹配指定ID或前缀的桥接行（可重复）")
-    sp.add_argument("--from-ledger", default=None, help="按 PaperRigor 的 evidence_ledger.csv (source_ref) 自动反筛当前稿件关联的桥接行")
+    sp.add_argument("--ref-filter", "--evidence-filter", dest="evidence_filter", action="append", default=[], help="仅导出关联编号/evidence_id 匹配指定ID或前缀的桥接行（可重复）")
+    sp.add_argument("--from-ledger", default=None, help="可选科研桥接：按外部 evidence_ledger.csv (source_ref) 自动反筛关联桥接行（兼容 PaperRigor）")
     sp.add_argument("--utf8-bom", action="store_true", help="CSV使用UTF-8-BOM以便Excel直接打开")
     sp.add_argument("--no-csv-escape", action="store_true", help="关闭CSV公式前缀转义")
     sp.add_argument("--allow-inside-root", action="store_true", help="允许导出到受管目录内（默认禁止）")
@@ -7651,7 +8331,46 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         root_path, state_dir = discover_root_and_state(args.root, args.state_dir, args.cmd)
         ledger = RecordLedger(root_path, state_dir=state_dir, lock_timeout=args.lock_timeout)
 
-        if args.cmd == "checkup":
+        if args.cmd == "status":
+            res = ledger.project_status(
+                extra_ignores=args.ignore,
+                limit=args.limit,
+            )
+            if wants_json:
+                emit_json_success("status", res, changed=False)
+            else:
+                sm = res["summary"]
+                init_tag = "已建账本" if res["ledger_initialized"] else "未初始化(零侵入预览)"
+                print(
+                    f"[STATUS:{res['overall_status'].upper()}] {res['root_label']} ({res['root']}) | {init_tag}"
+                )
+                print(
+                    f"  [概览] 磁盘文件: {sm['total_disk_files']} | 正式/里程碑: {sm['official_and_milestone_records']} | "
+                    f"草稿: {sm['draft_records']} | 日志: {sm['work_logs']} | "
+                    f"磁盘变更: {sm['modified_on_disk']} | 疑似移动: {sm['moved_on_disk']} | "
+                    f"未登记: {sm['untracked_files']} | 待复核标记: {sm['pending_reconfirmations']}"
+                )
+                latest = res.get("latest_log")
+                if latest:
+                    print(
+                        f"  [最近记录] [{latest['entry_date']}] {latest['log_id']} [{latest['kind']}] {latest['what']}"
+                    )
+                if res.get("open_next_steps"):
+                    print("  [待办下一步]")
+                    for ns in res["open_next_steps"]:
+                        print(f"    - [{ns['entry_date']} {ns['log_id']}] {ns['next_step']}")
+                if res.get("pending_reconfirmations"):
+                    for pr in res["pending_reconfirmations"]:
+                        print(
+                            f"  [待复核] {pr['file_id']} `{pr['rel_path']}` 暂挂 {pr['pending_evidence_ids']} "
+                            f"-> {pr['reconfirm_command']}"
+                        )
+                if res.get("next_commands"):
+                    print("  [建议下一步]")
+                    for nc in res["next_commands"]:
+                        print(f"    - {nc['reason']}: {nc['command']}")
+
+        elif args.cmd == "checkup":
             res = ledger.checkup(
                 docs=args.docs if args.docs else None,
                 check_docs=not args.no_docs,
@@ -7765,7 +8484,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         code="VALIDATION_ERROR",
                         exit_code=1,
                     )
-                print("=== recman 科研工作日志引导记录（原件严格只读，直接回车可跳过可选项） ===")
+                print("=== recman 项目工作日志引导记录（原件严格只读，直接回车可跳过可选项） ===")
                 if not eff_what:
                     eff_what = input("1/4 今天做了什么（必填）: ").strip()
                 if not eff_why:
@@ -7908,7 +8627,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else:
                 print(res["markdown"], end="")
                 if res["out_file"]:
-                    print(f"\n[已保存周报摘要] {res['out_file']}", file=sys.stderr)
+                    print(f"\n[已保存进度摘要] {res['out_file']}", file=sys.stderr)
 
         elif args.cmd == "view":
             res = ledger.generate_workbench_html(

@@ -2,6 +2,32 @@
 
 All notable changes to `Kralie/recman` are documented here.
 
+## [1.0.0rc5] - 2026-12-31
+
+### Changed (General-Purpose Product Repositioning & Everyday UX)
+- **Expanded from research-only tool to general-purpose local project work-log & file version manager**:
+  - Reframed CLI help, prompts, exports, offline `workbench.html`, `README.md`, `README.zh-CN.md`, `SKILL.md`, and `pyproject.toml` around everyday local folders (software development, writing, study, design, and personal projects), keeping research & PaperRigor bridge as an optional, 100%-compatible use case.
+  - Expanded work-log kinds (`VALID_LOG_KINDS`) from 6 to 12: `note`, `decision`, `dev`, `writing`, `design`, `study`, `meeting`, `review`, `release`, `experiment`, `reading`, `analysis`.
+  - Expanded automatic file category inference and known extensions to recognize design assets (`.fig`, `.sketch`, `.psd`, `.ai`, `.xd`, `.blend`, `.indd`), study materials, general documents, media, and modern development extensions (`.ts`, `.tsx`, `.jsx`, `.go`, `.rs`, `.java`, `.swift`, `.kt`, `.vue`, `.svelte`, `.toml`, `.env.example`, etc.) without breaking any existing category mappings.
+  - Renamed the exported Markdown work log from `research_log.md` to `work_log.md` (`written["log"]` key preserved).
+
+### Added
+- **Zero-setup project overview (`recman status`, 31st subcommand)**:
+  - Strictly read-only, zero-pollution overview that works **both before and after `init`**, surfacing tracked/untracked/modified/missing/duplicate counts, stage & category breakdowns, recent work logs, detected guide docs (`AGENTS.md`, `CLAUDE.md`, `项目说明.md`), and actionable next-step commands.
+- **Native `CLAUDE.md` support in read-only guide-doc auditing**:
+  - `checkup`, `status`, and `baseline-draft` now auto-detect `CLAUDE.md` alongside `AGENTS.md` and `项目说明.md`.
+- **Non-breaking everyday CLI flag aliases**:
+  - `--tag` (alias for `--cite`), `--ref` (alias for `--evidence`), `--scope-label` (alias for `--manuscript-scope`), `--ref-only` (alias for `--evidence-only`), `--ref-filter` (alias for `--evidence-filter`), and `--drop-pending-refs` (alias for `--drop-pending-evidence`), preserving 100% backward compatibility with `v1.0.0rc1`–`v1.0.0rc4` scripts and JSON schemas.
+- **Bilingual (`中文 / English`) 100% offline HTML Workbench (`recman view`)**:
+  - Added an instant `中文 / English` UI switcher alongside Light/Dark mode in the single-file offline `workbench.html` (zero external URLs, zero servers), updating all headings, KPI cards, stage/health badges, detail fields, and one-click copied Markdown digests.
+- **Multi-domain fictional showcase & regression suite**:
+  - Added `examples/general_projects_showcase.py` (end-to-end validation across synthetic software, writing, study, and design projects) and `tests/test_v100rc5_general_ux_and_historical_digest.py`.
+
+### Fixed
+- **Historical-window `digest` headline counts & revision accuracy (resolving the `v1.0.0rc4` known limitation)**:
+  - Bounded `recman digest --since <start> --until <end>` now resolves each tracked file's state **as of that date window** (comparing logical dates and reconciling in-place post-window `promote` changes via immutable `file_snapshots`) instead of filtering by current registration date or current stage.
+  - Files later edited, promoted, or archived after the requested window retain their historical in-window stage/version/hash in both `official_deliverables` / `active_drafts` and summary counts, with explicit `changed_since_window=true` and `current_state` annotations. The offline `workbench.html` live digest builder applies the same period-accurate resolution.
+
 ## [1.0.0rc4] - 2026-12-30
 
 ### Fixed (Release Blockers)

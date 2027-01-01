@@ -481,7 +481,7 @@ class TestV100RC4EvidenceIntegrityAndHistory(unittest.TestCase):
         self.assertEqual(lk["data"]["log_count"], 1)
         self.assertEqual(lk["data"]["log_matches"][0]["log_id"], "LOG-0001")
 
-        # `digest --all` & `export --formats all` (`research_log.md`, `workbench.html`) show 当时 -> 当前
+        # `digest --all` & `export --formats all` (`work_log.md`, `workbench.html`) show 当时 -> 当前
         rc, dg, _, _ = run_recman(["digest", "--all"], self.root, self.state)
         self.assertEqual(rc, 0)
         self.assertIn(f"当时: v1.0, draft, `{d1[:12]}`", dg["data"]["markdown"])
@@ -490,7 +490,7 @@ class TestV100RC4EvidenceIntegrityAndHistory(unittest.TestCase):
         out_all = self.out / "full_history_export"
         rc, _, _, _ = run_recman(["export", "--out-dir", str(out_all), "--formats", "all"], self.root, self.state)
         self.assertEqual(rc, 0)
-        rlog_md = (out_all / "research_log.md").read_text(encoding="utf-8")
+        rlog_md = (out_all / "work_log.md").read_text(encoding="utf-8")
         self.assertIn(f"当时: v1.0, draft, `{d1[:12]}`", rlog_md)
         self.assertIn(f"-> 当前: v2.0, milestone, `{d3[:12]}`", rlog_md)
 
